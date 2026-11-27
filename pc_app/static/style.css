@@ -1,0 +1,224 @@
+:root {
+  --bg: #e9f6ff;
+  --panel: #ffffff;
+  --text: #23314a;
+  --muted: #64748b;
+  --border: #cfe3f3;
+  --accent: #2b8be6;
+  --good: #16a34a;
+  --bad: #e5484d;
+  --btn: #f1f7fd;
+  --sky1: #bfe6ff;
+  --sky2: #eaf7ff;
+  --ground: #9fdc8a;
+  --hull: #ffb020;
+  --bubble-you: #fff4d6;
+  --bubble-drone: #e3f2ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1a2b;
+    --panel: #172338;
+    --text: #eef3fb;
+    --muted: #9fb0c8;
+    --border: #2a3a55;
+    --accent: #5aaaf5;
+    --good: #4ade80;
+    --bad: #f87171;
+    --btn: #1f2e48;
+    --sky1: #1d3a63;
+    --sky2: #142744;
+    --ground: #2f5a35;
+    --hull: #f5a524;
+    --bubble-you: #3a3220;
+    --bubble-drone: #1d3352;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "M PLUS Rounded 1c", "HG丸ｺﾞｼｯｸM-PRO", "BIZ UDPGothic", "Hiragino Maru Gothic ProN", "Yu Gothic UI", system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 18px;
+  -webkit-tap-highlight-color: transparent;
+}
+header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 12px 20px; background: var(--panel); border-bottom: 3px solid var(--border);
+}
+h1 { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: .04em; }
+.logo { display: inline-block; animation: bob 2.4s ease-in-out infinite; }
+h2 { margin: 18px 0 10px; font-size: 20px; font-weight: 800; }
+
+.badge {
+  padding: 8px 16px; border-radius: 999px; font-size: 18px; font-weight: 800;
+  border: 3px solid currentColor; background: var(--panel);
+}
+.badge.good { color: var(--good); }
+.badge.bad { color: var(--bad); }
+
+main {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  gap: 20px; padding: 20px; max-width: 1200px; margin: 0 auto;
+}
+.card { min-width: 0; background: var(--panel); border: 3px solid var(--border); border-radius: 24px; padding: 20px; }
+
+button {
+  font: inherit; font-weight: 800; color: var(--text); background: var(--btn);
+  border: 3px solid var(--border); border-radius: 18px; padding: 12px; cursor: pointer;
+  box-shadow: 0 5px 0 var(--border);
+  transition: transform .06s, box-shadow .06s, filter .15s;
+  touch-action: manipulation; user-select: none;
+}
+button:hover { filter: brightness(1.04); border-color: var(--accent); }
+button:active, button.pressed { transform: translateY(4px); box-shadow: 0 1px 0 var(--border); }
+button:focus-visible { outline: 4px solid var(--accent); outline-offset: 3px; }
+
+/* --- ドローンのようす ---------------------------------------------------- */
+.sky {
+  position: relative; height: 210px; border-radius: 18px; overflow: hidden;
+  background: linear-gradient(var(--sky1), var(--sky2) 75%, var(--ground) 75%);
+}
+.drone { position: absolute; left: 50%; bottom: 14px; width: min(220px, 92%); transform: translateX(-50%); overflow: visible; }
+.drone .body { transition: transform 1.2s ease-in-out; transform-origin: 110px 62px; }
+.drone .shadow { fill: #000; opacity: .18; transition: opacity 1.2s, transform 1.2s; transform-origin: 110px 122px; }
+.drone .arms line { stroke: #5b6b82; stroke-width: 7; stroke-linecap: round; }
+.drone .prop { fill: #8aa0bb; opacity: .85; transform-box: fill-box; transform-origin: center; }
+.drone .hull { fill: var(--hull); stroke: #c47a00; stroke-width: 3; }
+.drone .eye { fill: #23314a; }
+.drone .smile { fill: none; stroke: #23314a; stroke-width: 3; stroke-linecap: round; }
+
+.sky.off .hull { fill: #b8c2cf; stroke: #8a96a6; }
+.sky.off .drone { opacity: .6; }
+.sky.sleep .eye { transform: scaleY(.2); transform-box: fill-box; transform-origin: center; }
+
+.sky.spin .prop { animation: spin .12s linear infinite; }
+.sky.up .body { transform: translateY(-80px); }
+.sky.up .shadow { opacity: .07; transform: scale(.6); }
+.sky.hovering .drone { animation: bob 1.8s ease-in-out infinite; }
+.sky.moving .body { transform: translateY(-80px) rotate(-8deg); }
+.sky.landing .body { transform: translateY(-20px); }
+
+@keyframes spin { 50% { transform: scaleX(.2); } }
+@keyframes bob { 50% { translate: 0 -6px; } }
+
+.state { margin: 12px 0 16px; text-align: center; font-size: 24px; font-weight: 800; min-height: 1.4em; }
+
+/* --- Bluetooth ---------------------------------------------------------- */
+.bt {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  width: 100%; min-height: 72px; margin-bottom: 16px; font-size: 22px;
+  background: #e8e4ff; border-color: #8b7cf0; box-shadow: 0 5px 0 #8b7cf0;
+}
+.bt span { font-size: 28px; }
+.bt[hidden], .tech button[hidden] { display: none; }
+@media (prefers-color-scheme: dark) { .bt { background: #2a2457; } }
+.tech { align-items: center; }
+
+/* --- マイク ------------------------------------------------------------- */
+.mic {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  width: 100%; min-height: 96px; font-size: 28px;
+  background: var(--accent); color: #fff; border-color: #1f6fbf; box-shadow: 0 6px 0 #1f6fbf;
+  border-radius: 999px;
+}
+.mic:active { box-shadow: 0 2px 0 #1f6fbf; }
+.micIcon { font-size: 42px; }
+.mic.on { background: var(--bad); border-color: #b4262b; box-shadow: 0 6px 0 #b4262b; animation: pulse 1.2s ease-in-out infinite; }
+.mic:disabled { background: var(--btn); color: var(--muted); border-color: var(--border); box-shadow: none; font-size: 18px; cursor: default; animation: none; }
+@keyframes pulse { 50% { filter: brightness(1.15); scale: 1.02; } }
+
+.talk { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
+.bubble { position: relative; padding: 14px 18px; border-radius: 20px; font-size: 22px; line-height: 1.5; width: fit-content; max-width: 92%; }
+.bubble.you { align-self: flex-end; background: var(--bubble-you); border-bottom-right-radius: 4px; }
+.bubble.you.interim { opacity: .55; }
+.bubble.drone { align-self: flex-start; background: var(--bubble-drone); border-bottom-left-radius: 4px; font-weight: 800; }
+.bubble.drone::before { content: "🚁 "; }
+.bubble.drone.none { font-weight: 500; }
+.bubble.drone.flash { animation: pop .35s ease-out; }
+@keyframes pop { 0% { scale: .92; } 60% { scale: 1.04; } }
+.bubble small { display: block; font-size: 16px; font-weight: 500; color: var(--muted); }
+
+/* --- ボタン ------------------------------------------------------------- */
+.estop {
+  width: 100%; min-height: 100px; font-size: 32px; letter-spacing: .05em;
+  background: #e5484d; color: #fff; border-color: #a61b20; box-shadow: 0 6px 0 #a61b20;
+}
+.estop:active, .estop.pressed { box-shadow: 0 2px 0 #a61b20; }
+.estop small { display: block; font-size: 15px; font-weight: 500; opacity: .95; letter-spacing: 0; margin-top: 4px; }
+
+.row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 20px; }
+.big { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 104px; font-size: 24px; }
+.big span { font-size: 40px; line-height: 1.1; }
+.takeoff { background: #dff6e4; border-color: #7dcf92; box-shadow: 0 5px 0 #7dcf92; }
+.hover   { background: #fff4d0; border-color: #f0c64a; box-shadow: 0 5px 0 #f0c64a; }
+.land    { background: #e2efff; border-color: #84b6ee; box-shadow: 0 5px 0 #84b6ee; }
+@media (prefers-color-scheme: dark) {
+  .takeoff { background: #1d3b27; }
+  .hover   { background: #3b3417; }
+  .land    { background: #1c3150; }
+}
+
+.controls { container-type: inline-size; }
+.pads { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@container (max-width: 520px) {
+  .pads { grid-template-columns: 1fr; max-width: 340px; margin: 0 auto; }
+}
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pad button { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: 78px; padding: 6px 2px; font-size: 16px; line-height: 1.2; }
+.pad button b { font-size: 26px; font-weight: 400; }
+.padlabel { display: grid; place-items: center; font-size: 30px; }
+
+/* --- こえの れい -------------------------------------------------------- */
+.help { grid-column: 1 / -1; }
+.help h2 { margin-top: 0; }
+.chips { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 10px; }
+.chips li { background: var(--btn); border: 2px solid var(--border); border-radius: 16px; padding: 10px 14px; font-size: 16px; color: var(--muted); }
+.chips b { display: block; font-size: 20px; color: var(--text); }
+.warn { margin: 16px 0 0; padding: 12px 16px; border-radius: 14px; background: #fde8e8; color: #8a1c1f; font-size: 17px; }
+@media (prefers-color-scheme: dark) { .warn { background: #3d1c1e; color: #fecaca; } }
+
+/* --- おとなむけ --------------------------------------------------------- */
+.grownup { grid-column: 1 / -1; padding: 0; font-size: 15px; font-family: system-ui, "Segoe UI", "Yu Gothic UI", sans-serif; }
+.grownup summary { padding: 16px 20px; cursor: pointer; font-weight: 700; color: var(--muted); font-size: 16px; }
+.gbody { padding: 0 20px 20px; }
+.tech { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); }
+.info { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.grownup button { box-shadow: none; border-radius: 8px; padding: 8px 14px; font-weight: 700; }
+.grownup button:active { transform: none; }
+.textForm { display: flex; gap: 8px; margin-top: 12px; }
+.textForm input {
+  flex: 1; min-width: 0; font: inherit; padding: 8px 10px; border-radius: 8px;
+  border: 2px solid var(--border); background: var(--bg); color: var(--text);
+}
+.log {
+  margin: 12px 0 0; height: 220px; overflow-y: auto; font-size: 12px; line-height: 1.5; padding: 8px;
+  font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; background: var(--bg); border-radius: 8px;
+}
+
+@media (max-width: 760px) {
+  main { grid-template-columns: 1fr; padding: 16px; gap: 16px; }
+  header { padding: 10px 16px; }
+  h1 { font-size: 22px; }
+  .badge { font-size: 15px; padding: 6px 12px; }
+  /* 小さい画面では きんきゅう ていし を いつも 画面の下に出しておく */
+  main { padding-bottom: 120px; }
+  .estop {
+    position: fixed; z-index: 10; left: 16px; right: 16px; bottom: 14px; width: auto;
+    min-height: 76px; font-size: 26px;
+  }
+  .estop small { display: none; }
+  .row { margin-top: 0; }
+}
+@media (max-width: 460px) {
+  .card { padding: 16px; }
+  .big { font-size: 20px; min-height: 92px; }
+  .estop { font-size: 26px; }
+  .mic { font-size: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

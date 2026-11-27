@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>こえで ドローン</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1><span class="logo">🚁</span> こえで ドローン</h1>
+    <span id="link" class="badge bad">🔌 つながって いないよ</span>
+  </header>
+
+  <main>
+    <!-- 左: ドローンのようす + こえ -->
+    <section class="card stage">
+      <div id="sky" class="sky off">
+        <svg class="drone" viewBox="0 0 220 130" aria-hidden="true">
+          <ellipse class="shadow" cx="110" cy="122" rx="60" ry="7"/>
+          <g class="body">
+            <g class="arms">
+              <line x1="110" y1="62" x2="38" y2="34"/><line x1="110" y1="62" x2="182" y2="34"/>
+              <line x1="110" y1="62" x2="52" y2="82"/><line x1="110" y1="62" x2="168" y2="82"/>
+            </g>
+            <ellipse class="prop" cx="38" cy="30" rx="30" ry="6"/>
+            <ellipse class="prop" cx="182" cy="30" rx="30" ry="6"/>
+            <ellipse class="prop" cx="52" cy="78" rx="30" ry="6"/>
+            <ellipse class="prop" cx="168" cy="78" rx="30" ry="6"/>
+            <rect class="hull" x="78" y="44" width="64" height="38" rx="16"/>
+            <circle class="eye" cx="98" cy="62" r="6"/><circle class="eye" cx="122" cy="62" r="6"/>
+            <path class="smile" d="M100 72 q10 7 20 0"/>
+          </g>
+        </svg>
+      </div>
+      <p id="state" class="state">ドローンを さがして いるよ…</p>
+
+      <button id="bt" class="bt" hidden><span>🔵</span>Bluetooth で ドローンと つなぐ</button>
+
+      <button id="mic" class="mic"><span class="micIcon">🎤</span><span id="micLabel">おして はなしてね</span></button>
+
+      <div class="talk">
+        <div id="heard" class="bubble you">マイクを おして<br>「とんで」って いってみよう！</div>
+        <div id="result" class="bubble drone">こんにちは！ ぼくに はなしかけてね</div>
+      </div>
+    </section>
+
+    <!-- 右: ボタン -->
+    <section class="card controls">
+      <button id="estop" class="estop">🛑 きんきゅう ていし<small>あぶない ときに おしてね（スペースキーでも とまるよ）</small></button>
+
+      <div class="row">
+        <button class="big takeoff" data-action="takeoff"><span>🛫</span>とぶ</button>
+        <button class="big hover" data-action="hover"><span>✋</span>とまる</button>
+        <button class="big land" data-action="land"><span>🛬</span>おりる</button>
+      </div>
+
+      <h2>うごかす</h2>
+      <div class="pads">
+        <div class="pad move">
+          <span></span><button data-move="forward"><b>⬆️</b>まえ</button><span></span>
+          <button data-move="left"><b>⬅️</b>ひだり</button><span class="padlabel">🧭</span><button data-move="right"><b>➡️</b>みぎ</button>
+          <span></span><button data-move="back"><b>⬇️</b>うしろ</button><span></span>
+        </div>
+        <div class="pad turn">
+          <span></span><button data-move="up"><b>🔼</b>うえ</button><span></span>
+          <button data-move="yaw_left"><b>↪️</b>ひだりに<br>まわる</button><span class="padlabel">🔄</span><button data-move="yaw_right"><b>↩️</b>みぎに<br>まわる</button>
+          <span></span><button data-move="down"><b>🔽</b>した</button><span></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- こえの れい -->
+    <section class="card help">
+      <h2>💬 こんなふうに いってみよう</h2>
+      <ul class="chips">
+        <li><b>「とんで」</b>そらに とぶ</li>
+        <li><b>「おりて」</b>じめんに おりる</li>
+        <li><b>「ストップ」</b>その ばで とまる</li>
+        <li><b>「まえに すすんで」</b>まえに うごく</li>
+        <li><b>「みぎに まわって」</b>くるっと まわる</li>
+        <li><b>「うえに あがって」</b>たかく なる</li>
+        <li><b>「ゆっくり まえに 3びょう」</b>ゆっくり ながく</li>
+        <li><b>「すこし ひだり」</b>ちょっとだけ うごく</li>
+      </ul>
+      <p class="warn">⚠️ <b>「きんきゅう ていし」</b>は プロペラが とまって ドローンが おちるよ。ほんとうに あぶない ときだけ つかってね。</p>
+    </section>
+
+    <!-- おとなむけ -->
+    <details class="card grownup">
+      <summary>🔧 おとなの ひと むけ（くわしい じょうほう）</summary>
+      <div class="gbody">
+        <div class="tech">
+          <span>接続: <b id="linkDetail">-</b></span>
+          <span>状態: <b id="stateRaw">-</b></span>
+          <span id="info" class="info"></span>
+          <button id="btOff" type="button" hidden>Bluetooth を切断</button>
+        </div>
+        <form id="textForm" class="textForm">
+          <input id="textInput" placeholder="テキストで入力 (例: 前に2秒)" autocomplete="off">
+          <button type="submit">送信</button>
+        </form>
+        <pre id="log" class="log"></pre>
+      </div>
+    </details>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
