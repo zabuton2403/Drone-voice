@@ -2,6 +2,11 @@
 
 const $ = (id) => document.getElementById(id);
 
+// true: server.py なしで開かれた (GitHub Pages などの公開版)。
+//   日本語の解析はブラウザ内 (command_parser.js)、ドローンへは Bluetooth だけで送る。
+//   見ている人それぞれが、自分の近くのドローンにだけつながる。
+let standalone = false;
+
 async function post(path, body) {
   try {
     const res = await fetch(path, {
@@ -65,9 +70,36 @@ function report(r) {
 
 // Bluetooth でつながっているときは、サーバには日本語の解析だけを頼み (dry_run)、
 // ESP32 へはブラウザから直接送る
+// server.py なしで (GitHub Pages などで) 公開したときは、解析もブラウザの中で行う
+function localApi(path, body) {
+  try {
+    let cmd;
+    if (path === "/api/voice") {
+      const texts = (body.alternatives || []).filter((t) => typeof t === "string");
+      const hit = CommandParser.parseAlternatives(texts);
+      if (!hit) {
+        addLog(`🎤 「${texts[0] ?? ""}」→ コマンドなし`);
+        return { matched: false };
+      }
+      cmd = hit[1];
+      addLog(`🎤 「${hit[0]}」→ ${CommandParser.describe(cmd)}`);
+    } else {
+      cmd = CommandParser.fromJson(body);
+    }
+    return { matched: true, command: CommandParser.describe(cmd), sent: false,
+             cmd, wire: CommandParser.toWire(cmd) };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+function analyze(path, body) {
+  return standalone ? localApi(path, body) : post(path, body);
+}
+
 async function sendVoice(alternatives) {
-  const viaBle = bleReady();
-  const r = await post("/api/voice", { alternatives, dry_run: viaBle });
+  const viaBle = standalone || bleReady();
+  const r = await analyze("/api/voice", { alternatives, dry_run: viaBle });
   if (!r) return;
   if (!r.matched) {
     showResult("ごめんね、わからなかったよ。もう いちど いってね", true);
@@ -84,8 +116,8 @@ async function sendCmd(body) {
     report({ cmd: { action: "estop" }, sent });
     return;
   }
-  const viaBle = bleReady();
-  const r = await post("/api/cmd", { ...body, dry_run: viaBle });
+  const viaBle = standalone || bleReady();
+  const r = await analyze("/api/cmd", { ...body, dry_run: viaBle });
   if (!r || !r.command) return;
   if (viaBle) r.sent = await bleSend(r.wire);
   report(r);
@@ -376,14 +408,37 @@ function showBtButtons(linked) {
   $("btOff").hidden = !ble.connected;
 }
 
+function showBleLink(bleAlive) {
+  setLink(bleAlive, bleAlive ? "✅ つながって いるよ" : "🔌 へんじが ないよ",
+    `Bluetooth ${ble.device.name || ""}${bleAlive ? "" : " (応答なし)"}`);
+  showDrone(bleAlive ? ble.state : "NO_LINK", bleAlive ? ble.info : "");
+}
+
+function pollStandalone(bleAlive) {
+  if (ble.connected) {
+    showBleLink(bleAlive);
+  } else if (navigator.bluetooth) {
+    setLink(false, "🔌 つながって いないよ", "Bluetooth 未接続");
+    showDrone("NO_LINK", "");
+    $("state").textContent = "「Bluetooth で つなぐ」を おしてね";
+  } else {
+    setLink(false, "🎮 れんしゅう モード", "この端末/ブラウザは Bluetooth 非対応");
+    showDrone("NO_LINK", "");
+    $("state").textContent = "れんしゅう モード（こえは きくけど ドローンには とどかないよ）";
+  }
+  showBtButtons(ble.connected);
+}
+
 async function poll() {
   const bleAlive = ble.connected && performance.now() - ble.lastRx < BLE_LINK_TIMEOUT_MS;
+  if (standalone) {
+    pollStandalone(bleAlive);
+    return;
+  }
   try {
     const s = await (await fetch(`/api/status?log=${lastLog}`)).json();
     if (ble.connected) {
-      setLink(bleAlive, bleAlive ? "✅ つながって いるよ" : "🔌 へんじが ないよ",
-        `Bluetooth ${ble.device.name || ""}${bleAlive ? "" : " (応答なし)"}`);
-      showDrone(bleAlive ? ble.state : "NO_LINK", bleAlive ? ble.info : "");
+      showBleLink(bleAlive);
     } else {
       if (s.connected) setLink(true, "✅ つながって いるよ", `WiFi ${s.esp_ip}`);
       else setLink(false, "🔌 つながって いないよ", s.esp_ip ? "WiFi 応答なし" : "WiFi で ESP32 探索中… / Bluetooth 未接続");
@@ -406,5 +461,15 @@ async function poll() {
     $("sky").className = "sky off";
   }
 }
-setInterval(poll, 300);
-poll();
+// server.py が応答するかで、ローカル版か公開版かを決める
+(async () => {
+  try {
+    const s = await (await fetch("/api/status?log=0")).json();
+    standalone = typeof s.connected !== "boolean";
+  } catch (_) {
+    standalone = true;
+  }
+  if (standalone) addLog("公開版: 解析はブラウザ内、ドローンへは Bluetooth で送ります");
+  setInterval(poll, 300);
+  poll();
+})();

@@ -13,3 +13,7 @@ Thumbs.db
 desktop.ini
 .DS_Store
 .vscode/
+
+# 共有用 QR コード (tools/make_qr.py で作る) / プレビュー設定
+share_qr.png
+.claude/

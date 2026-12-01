@@ -24,10 +24,13 @@ Bluetooth ではブラウザが ESP32 に直接つなぎ、`server.py` は日本
 | `pc_app/server.py` | アプリ本体 (起動するとブラウザで操作画面が開く) |
 | `pc_app/command_parser.py` | 日本語 → コマンド変換 |
 | `pc_app/drone_link.py` | ESP32 との UDP 通信・ハートビート・自動探索 |
-| `pc_app/static/` | 操作画面 (HTML/JS/CSS) |
+| `pc_app/static/` | 操作画面 (HTML/JS/CSS)。GitHub Pages でそのまま公開できる |
+| `pc_app/static/command_parser.js` | 日本語 → コマンド変換 (ブラウザ版。`command_parser.py` と同じ規則) |
 | `pc_app/tests/` | コマンド解析のテスト |
 | `esp32/drone_voice_esp32c3/drone_voice_esp32c3.ino` | ESP32-C3 ファームウェア |
 | `tools/esp32_emulator.py` | ESP32 エミュレータ |
+| `tools/make_qr.py` | 公開 URL の QR コード (PNG) を作る |
+| `.github/workflows/pages.yml` | 操作画面を GitHub Pages に公開する |
 
 ## まず実機なしで試す
 
@@ -118,6 +121,37 @@ python3.15 pc_app\server.py --esp-ip 192.168.x.x
 
 画面右上が「✅ つながって いるよ」になれば準備完了です。
 
+## みんなに公開する (GitHub Pages + QR コード)
+
+操作画面だけをインターネットに公開し、スマホや PC のブラウザで開いてもらえます。
+公開版は `server.py` なしで動きます (日本語の解析は `pc_app/static/command_parser.js` がブラウザ内で行う)。
+
+- ドローンへは **開いた人の端末から Bluetooth で直接** つなぎます。届くのは近く (約 10m) のドローンだけなので、
+  遠くの人が他人のドローンを操作することはできません。WiFi (UDP) は公開版では使えません。
+- **Android の Chrome / PC の Chrome・Edge**: 音声もドローン接続も使えます。
+- **iPhone / iPad**: ブラウザが Bluetooth に対応していないため「れんしゅう モード」(音声とボタンの練習のみ) になります。
+
+### 公開の手順 (最初の 1 回)
+
+1. GitHub で新しいリポジトリを作る (例: `drone-voice`、**Public**)。README などは追加しない
+2. このフォルダで:
+   ```powershell
+   git remote add origin https://github.com/<ユーザー名>/drone-voice.git
+   git push -u origin main
+   ```
+3. GitHub のリポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** にする
+4. **Actions** タブで「GitHub Pages」が緑になったら、`https://<ユーザー名>.github.io/drone-voice/` で開ける
+
+以後は `pc_app/static/` を変更して `git push` するたびに自動で更新されます。
+
+### QR コード
+
+```powershell
+python3.15 tools\make_qr.py https://<ユーザー名>.github.io/drone-voice/
+```
+
+できた `share_qr.png` を印刷・スライドに貼るなどして共有します (`tools/make_qr.py` も標準ライブラリのみ)。
+
 ## 音声コマンド
 
 | 言い方の例 | 動作 |
@@ -149,7 +183,8 @@ python3.15 pc_app\server.py --esp-ip 192.168.x.x
   ハートビートが遅れて自動着陸することがあります。
 - **移動は時間制限付き**: 移動コマンドは指定時間 (最大 5 秒) で自動的にホバリングに戻る
 - **出力制限**: ESP32 側で最大出力を制限
-- **ローカル限定**: 操作画面は `localhost` のみで待ち受け (他の PC からは操作不可)
+- **ローカル限定**: `server.py` の操作画面は `localhost` のみで待ち受け (他の PC からは操作不可)
+- **公開版は Bluetooth のみ**: GitHub Pages の公開版は各自の端末から近くのドローンへ直接つなぐだけで、遠隔操作の経路はない
 
 ## ⚠ 注意
 
