@@ -38,10 +38,16 @@
 #include <Wire.h>
 
 #if USE_BLE
+// Arduino-ESP32 コア 4.x で BLE ライブラリの書き方が変わったので、両方に対応する
+#define NEW_BLE_API (ESP_ARDUINO_VERSION_MAJOR >= 4)
+#if NEW_BLE_API
+#include <BLE.h>
+#else
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#endif
 #else
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -92,7 +98,7 @@ const uint32_t MOTOR_TEST_MS = 2000;
 // ----- IMU (MPU6050 / MPU6500 / MPU9250 / ICM-20602 などの MPU 系) -----
 const int I2C_SDA_PIN = 8;
 const int I2C_SCL_PIN = 9;
-const uint8_t IMU_ADDR = 0x68;  // AD0 ピンが HIGH のモジュールは 0x69
+const uint8_t IMU_ADDR = 0x68;  // AD0 ピンが HIGH のモジュールは 0x69 (見つからなければ自動でもう片方も試す)
 // IMU の向き。シリアルモニタで IMU と打ち、次のようにならなければ変える:
 //   右側を下げる → roll が +、機首 (FRONT) を下げる → pitch が +、上から見て時計回り → yaw が +
 // IMU は部品面を上にして付けること
@@ -161,7 +167,12 @@ enum { CH_ROLL, CH_PITCH, CH_THROTTLE, CH_YAW, CH_AUX1, NUM_CH };
 #define NUS_RX_UUID      "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  // PC → ESP32 (書き込み)
 #define NUS_TX_UUID      "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  // ESP32 → PC (通知)
 const int BLE_LINE_MAX = 128;
+#if NEW_BLE_API
+BLEServer bleServer;    // コア 4.x はポインタではなく値で持つ (中身は共有される)
+BLECharacteristic bleTx;
+#else
 BLECharacteristic* bleTx = nullptr;
+#endif
 volatile bool bleConnected = false;
 volatile bool bleRestartAdvertising = false;
 // BLE のコールバックは別タスクで動くので、受け取った行はキューに入れて loop() で処理する
@@ -184,6 +195,7 @@ uint16_t rc[NUM_CH];
 
 // IMU / 姿勢
 bool imuOk = false;
+uint8_t imuAddr = IMU_ADDR;
 int imuFailCount = 0;
 float roll = 0, pitch = 0;                  // 度 (右下がり +、機首下げ +)
 float rollRate = 0, pitchRate = 0, yawRate = 0;  // 度/秒 (上から見て時計回り +)
@@ -222,8 +234,13 @@ bool isFlying() {
 #if USE_BLE
 void reply(const char* msg) {
   if (!bleConnected || !bleTx) return;
+#if NEW_BLE_API
+  bleTx.setValue((const uint8_t*)msg, strlen(msg));
+  bleTx.notify();
+#else
   bleTx->setValue((uint8_t*)msg, strlen(msg));
   bleTx->notify();
+#endif
 }
 #else
 void replyTo(IPAddress ip, uint16_t port, const char* msg) {
@@ -251,7 +268,12 @@ const char* handleCommand(const char* cmd, const char* args) {
   }
   if (strcmp(cmd, "TAKEOFF") == 0) {
     if (state != DISARMED) return "already_flying";
-    if (!imuOk) return "no_imu";
+    if (!imuOk) setupImu();  // 配線を直したあとなら、ここで見つかる
+    if (!imuOk) {
+      // モーターを回さないシミュレーションなら、IMU なしでもアプリの動作確認ができるようにする
+      if (!SIMULATION) return "no_imu";
+      Serial.println("[IMU] IMU なしで進めます (SIMULATION なのでモーターは回りません)");
+    }
     motorTestUntil = 0;
     startCalibration();
     setState(ARMING);
@@ -294,8 +316,8 @@ const char* handleCommand(const char* cmd, const char* args) {
     return NULL;
   }
   if (strcmp(cmd, "IMU") == 0) {
-    imuPrint = !imuPrint;
-    if (!imuOk) Serial.println("[IMU] IMU が見つかっていません (配線とアドレスを確認)");
+    if (!imuOk) setupImu();  // 見つかっていなければ探し直す (見つからない理由も表示される)
+    imuPrint = imuOk && !imuPrint;
     return NULL;
   }
   if (strcmp(cmd, "MOTOR") == 0) {
@@ -489,7 +511,7 @@ void writeMotors() {
 // --- IMU (MPU 系) -----------------------------------------------------------
 
 void imuWrite(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(IMU_ADDR);
+  Wire.beginTransmission(imuAddr);
   Wire.write(reg);
   Wire.write(val);
   Wire.endTransmission();
@@ -497,10 +519,10 @@ void imuWrite(uint8_t reg, uint8_t val) {
 
 // 生の値を読み、機体の向き (x 前、y 左、z 上) にそろえて返す。加速度は g、角速度は 度/秒
 bool imuReadRaw(float acc[3], float gyro[3]) {
-  Wire.beginTransmission(IMU_ADDR);
+  Wire.beginTransmission(imuAddr);
   Wire.write(0x3B);  // ACCEL_XOUT_H から 14 バイト
   if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom((int)IMU_ADDR, 14) != 14) return false;
+  if (Wire.requestFrom((int)imuAddr, 14) != 14) return false;
   int16_t v[7];
   for (int i = 0; i < 7; i++) {
     int hi = Wire.read();
@@ -524,17 +546,55 @@ void accelAngles(const float acc[3], float* r, float* p) {
   *p = IMU_PITCH_SIGN * atan2f(-acc[0], sqrtf(acc[1] * acc[1] + acc[2] * acc[2])) * RAD_TO_DEG;
 }
 
-void setupImu() {
-  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-  Wire.setClock(400000);
-
-  Wire.beginTransmission(IMU_ADDR);
+// WHO_AM_I を読む。返事がなければ 0xFF
+uint8_t imuWhoAmI(uint8_t addr) {
+  Wire.beginTransmission(addr);
   Wire.write(0x75);  // WHO_AM_I
+  if (Wire.endTransmission(false) != 0) return 0xFF;
+  if (Wire.requestFrom((int)addr, 1) != 1) return 0xFF;
+  return Wire.read();
+}
+
+// I2C につながっている機器を探して表示する (IMU が見つからないときの原因さがし用)
+void scanI2c() {
+  Serial.printf("[I2C] SDA=GPIO%d / SCL=GPIO%d の機器を探します...\n", I2C_SDA_PIN, I2C_SCL_PIN);
+  int found = 0;
+  for (uint8_t a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("[I2C]   0x%02X に機器があります\n", a);
+      found++;
+    }
+  }
+  if (found == 0) {
+    Serial.println("[I2C]   何も見つかりません。次を確認してください:");
+    Serial.println("        ・IMU の VCC が 3V3、GND が GND につながっているか");
+    Serial.printf("        ・IMU の SDA が GPIO%d、SCL が GPIO%d か (逆になっていないか)\n", I2C_SDA_PIN, I2C_SCL_PIN);
+    Serial.println("        ・はんだ付け / ジャンパー線がしっかり挿さっているか");
+  }
+}
+
+void setupImu() {
+  static bool wireStarted = false;
+  if (!wireStarted) {
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+    Wire.setClock(400000);
+    wireStarted = true;
+  }
+
+  // 設定のアドレス → もう片方 (0x68 / 0x69) の順に試す
   uint8_t who = 0xFF;
-  if (Wire.endTransmission(false) == 0 && Wire.requestFrom((int)IMU_ADDR, 1) == 1) who = Wire.read();
+  const uint8_t candidates[2] = {IMU_ADDR, (uint8_t)(IMU_ADDR ^ 1)};
+  for (uint8_t a : candidates) {
+    who = imuWhoAmI(a);
+    if (who != 0xFF && who != 0x00) {
+      imuAddr = a;
+      break;
+    }
+  }
   if (who == 0xFF || who == 0x00) {
-    Serial.printf("[IMU] 0x%02X に IMU が見つかりません (配線・3V3・アドレスを確認)。離陸できません\n",
-                  IMU_ADDR);
+    Serial.println("[IMU] IMU (MPU6050 など) が見つかりません");
+    scanI2c();
     return;
   }
   imuWrite(0x6B, 0x80);  // リセット
@@ -563,7 +623,7 @@ void setupImu() {
   for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
   accelAngles(acc, &roll, &pitch);
   imuOk = true;
-  Serial.printf("[IMU] OK (WHO_AM_I=0x%02X)\n", who);
+  Serial.printf("[IMU] OK (アドレス 0x%02X、WHO_AM_I=0x%02X)\n", imuAddr, who);
 }
 
 void startCalibration() {
@@ -573,6 +633,7 @@ void startCalibration() {
 
 // 戻り値: NULL = OK、それ以外 = 離陸しない理由
 const char* finishCalibration() {
+  if (!imuOk && SIMULATION) return NULL;  // IMU なしのシミュレーションでは測らない
   if (calibCount < 50) return "IMU の値が読めません";
   for (int k = 0; k < 3; k++) gyroBias[k] = calibSum[k] / calibCount;
   float r = calibSum[3] / calibCount, p = calibSum[4] / calibCount;
@@ -684,25 +745,74 @@ void controlStep(float dt) {
 
 #if USE_BLE
 
+// 受け取った 1 行を loop() 用のキューに入れる (いっぱいなら捨てる。HB はすぐ次が来る)
+void queueBleLine(const uint8_t* data, size_t len) {
+  char buf[BLE_LINE_MAX];
+  if (len > BLE_LINE_MAX - 1) len = BLE_LINE_MAX - 1;
+  memcpy(buf, data, len);
+  buf[len] = '\0';
+  xQueueSend(bleRxQueue, buf, 0);
+}
+
+void onBleConnect() {
+  bleConnected = true;
+  Serial.println("[BLE] 接続されました");
+}
+
+void onBleDisconnect() {
+  bleConnected = false;
+  bleRestartAdvertising = true;  // loop() で広告を再開し、もう一度つなげるようにする
+  Serial.println("[BLE] 切断されました (飛行中なら 1.5 秒後に自動着陸)");
+}
+
+#if NEW_BLE_API
+
+void bleStartAdvertising() { BLE.startAdvertising(); }
+
+void setupBle() {
+  bleRxQueue = xQueueCreate(16, BLE_LINE_MAX);
+  BLE.begin(BLE_NAME);
+  BLE.setMTU(185);  // STATE などの長いメッセージを 1 回で送れるように
+
+  bleServer = BLE.createServer();
+  bleServer.onConnect([](BLEServer&, const BLEConnInfo&) { onBleConnect(); });
+  bleServer.onDisconnect([](BLEServer&, const BLEConnInfo&, uint8_t) { onBleDisconnect(); });
+  bleServer.advertiseOnDisconnect(false);  // 広告の再開は loop() でそろえて行う
+
+  BLEService service = bleServer.createService(BLEUUID(NUS_SERVICE_UUID));
+  BLECharacteristic rx = service.createCharacteristic(
+      BLEUUID(NUS_RX_UUID), BLEProperty::Write | BLEProperty::WriteNR, BLEPermission::WriteOpen);
+  rx.onWrite([](BLECharacteristic& c, const BLEConnInfo&) {
+    size_t len = 0;
+    const uint8_t* data = c.getValue(&len);
+    if (data) queueBleLine(data, len);
+  });
+
+  // 通知用の設定 (CCCD) はコア 4.x では自動で付く
+  bleTx = service.createCharacteristic(BLEUUID(NUS_TX_UUID), BLEProperty::Notify, BLEPermission::None);
+
+  bleServer.start();
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.addServiceUUID(BLEUUID(NUS_SERVICE_UUID));
+  adv.setScanResponse(true);  // 名前はスキャン応答に入れる (広告パケットに入りきらないため)
+  BLE.startAdvertising();
+  Serial.printf("Bluetooth 待機中: 名前=%s\n", BLE_NAME);
+}
+
+#else  // コア 2.x / 3.x
+
+void bleStartAdvertising() { BLEDevice::startAdvertising(); }
+
 class ServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer*) override {
-    bleConnected = true;
-    Serial.println("[BLE] 接続されました");
-  }
-  void onDisconnect(BLEServer*) override {
-    bleConnected = false;
-    bleRestartAdvertising = true;  // loop() で広告を再開し、もう一度つなげるようにする
-    Serial.println("[BLE] 切断されました (飛行中なら 1.5 秒後に自動着陸)");
-  }
+  void onConnect(BLEServer*) override { onBleConnect(); }
+  void onDisconnect(BLEServer*) override { onBleDisconnect(); }
 };
 
 class RxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* c) override {
-    // コア 2.x は std::string、3.x は String を返すが、どちらも c_str() が使える
-    char buf[BLE_LINE_MAX];
-    strncpy(buf, c->getValue().c_str(), BLE_LINE_MAX - 1);
-    buf[BLE_LINE_MAX - 1] = '\0';
-    xQueueSend(bleRxQueue, buf, 0);  // いっぱいなら捨てる (HB はすぐ次が来る)
+    // コア 2.x は std::string、3.x は String を返すが、どちらも c_str() と length() が使える
+    auto value = c->getValue();
+    queueBleLine((const uint8_t*)value.c_str(), value.length());
   }
 };
 
@@ -729,6 +839,8 @@ void setupBle() {
   BLEDevice::startAdvertising();
   Serial.printf("Bluetooth 待機中: 名前=%s\n", BLE_NAME);
 }
+
+#endif  // NEW_BLE_API
 
 #else
 
@@ -860,7 +972,7 @@ void loop() {
   }
   if (disconnectedAtMs && now - disconnectedAtMs >= 500) {
     disconnectedAtMs = 0;
-    BLEDevice::startAdvertising();
+    bleStartAdvertising();
     Serial.println("[BLE] 接続待ちに戻りました");
   }
 #else
