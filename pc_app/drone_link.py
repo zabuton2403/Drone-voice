@@ -23,6 +23,7 @@ NAK_REASONS = {
     "bad_args": "引数が不正です",
     "bad_direction": "方向が不正です",
     "unknown_command": "未知のコマンドです",
+    "no_imu": "IMU が見つからないため離陸できません (配線を確認)",
 }
 
 

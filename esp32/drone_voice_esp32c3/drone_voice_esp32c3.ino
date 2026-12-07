@@ -1,30 +1,30 @@
 /*
- * Drone Voice - ESP32-C3 ファームウェア
+ * Drone Voice - ESP32-C3 / ESP32-S3 ファームウェア (自作モータードライバ基板用)
  *
  * PC アプリから Bluetooth (BLE) または WiFi (UDP) でコマンドを受け取り、
- * フライトコントローラ (Betaflight / iNav) に MSP_SET_RAW_RC で RC チャンネル値を送る。
+ * ESP32 自身が IMU で機体を水平に保ちながら、4 つのブラシモーターを PWM で直接回す。
  *
- *   PC のブラウザ --(Bluetooth LE)--> ESP32-C3 --(UART1/MSP)--> フライトコントローラ
- *   PC アプリ     --(WiFi/UDP)------> ESP32-C3 --(UART1/MSP)--> フライトコントローラ
+ *   PC のブラウザ --(Bluetooth LE)--> ESP32 --(PWM1〜4)--> MOTOR DRIVER v1 --> M1〜M4
+ *                                       ^--(I2C)-- IMU (MPU6050 など)
  *
  * 通信方式は下の USE_BLE で切り替える。どちらもコマンドの文字列は同じ。
  * BLE は Nordic UART Service と同じ UUID を使う
  *   (RX = 書き込み: PC → ESP32、TX = 通知: ESP32 → PC)。
  *
- * 配線 (既定):
- *   ESP32-C3 GPIO5 (TX) -> FC の UART RX
- *   ESP32-C3 GPIO4 (RX) <- FC の UART TX
- *   GND 共通
- *   ※ GPIO2 / 8 / 9 は起動モード決定ピン、GPIO18 / 19 は USB なので使わない
+ * 配線 (MOTOR DRIVER v1 の MCU ヘッダ):
+ *   PWM1〜PWM4 <- GPIO4 / 5 / 6 / 7   (M1 左前 / M2 右前 / M3 右後 / M4 左後)
+ *   SDA / SCL  <- GPIO8 / 9           (IMU ヘッダとつながっている)
+ *   3V3        <- ESP32 の 3V3 (IMU の電源)
+ *   GND        <- GND
+ *   VBAT       : 机上テスト中はつながない (ESP32 は USB 給電)
  *
- * Arduino IDE の設定:
- *   - ボード: "ESP32C3 Dev Module" (ESP32-C3 Super Mini もこれで OK)
- *   - USB CDC On Boot: "Enabled"  (USB 経由でシリアルモニタを見るため)
+ * 高度センサはないので、ホバリングは「決まったスロットルで浮くだけ」。
+ * バッテリーが減ると下がっていく。HOVER_THROTTLE などは機体に合わせて調整すること。
  *
- * FC 側設定 (Betaflight Configurator):
- *   - Ports: 接続した UART の "Configuration/MSP" を ON
- *   - Receiver: Receiver Mode = "MSP RX input"、チャンネルマップ AETR1234
- *   - Modes: ARM = AUX1 (1700-2100)、(可能なら) 高度維持 = AUX2 (1700-2100)
+ * シリアルモニタ (115200、改行コード「LF」) から打てる確認用コマンド:
+ *   IMU          傾きの表示 ON/OFF (IMU の向きの確認)
+ *   MOTOR 1 20   モーター 1 を 20% で 2 秒回す (停止中のみ。プロペラは外す)
+ *   ESTOP        すぐ全モーター停止
  *
  * 必ずプロペラを外して動作確認してから飛行させること。
  * Arduino-ESP32 コア 2.x / 3.x で動作 (追加ライブラリ不要)。
@@ -35,6 +35,8 @@
 // 0 = WiFi (UDP): 下の WiFi 設定で同じネットワークにつなぐ
 #define USE_BLE 1
 
+#include <Wire.h>
+
 #if USE_BLE
 #include <BLEDevice.h>
 #include <BLEServer.h>
@@ -43,10 +45,6 @@
 #else
 #include <WiFi.h>
 #include <WiFiUdp.h>
-#endif
-
-#if !defined(CONFIG_IDF_TARGET_ESP32C3)
-#warning "このスケッチは ESP32-C3 用です。ボード設定を確認してください。"
 #endif
 
 // ===================== 設定 =====================
@@ -78,21 +76,51 @@ const bool REDUCE_TX_POWER = true;
 
 const uint16_t UDP_PORT = 4210;
 
-// true: FC には送らず、RC 値をシリアルモニタに表示するだけ (机上テスト用)
-const bool SIMULATION = false;
+// true: モーターは回さず、値をシリアルモニタに表示するだけ (机上テスト用)
+const bool SIMULATION = true;
 
-// FC 接続用 UART (C3 は UART0 / UART1 の 2 つだけ。UART0 は書き込み・ログ用なので UART1 を使う)
-HardwareSerial FcSerial(1);
-const int FC_RX_PIN = 4;
-const int FC_TX_PIN = 5;
-const uint32_t FC_BAUD = 115200;
+// ----- モーター (MOTOR DRIVER v1) -----
+// PWM1〜PWM4 につなぐピン。M1 左前 / M2 右前 / M3 右後 / M4 左後 (基板の FRONT が前)
+const int MOTOR_PINS[4] = {4, 5, 6, 7};
+const uint32_t PWM_FREQ = 20000;  // 20kHz (耳に聞こえにくい)
+const uint8_t PWM_BITS = 10;      // 0〜1023
+// 上から見たプロペラの回転方向 (true = 時計回り)。斜め向かいどうしが同じ向きになる
+const bool MOTOR_CW[4] = {true, false, true, false};
+const int MOTOR_TEST_MAX_PERCENT = 30;
+const uint32_t MOTOR_TEST_MS = 2000;
 
-// 状態表示 LED (ESP32-C3 Super Mini: GPIO8、LOW で点灯)。使わない場合は -1
-// ※ ESP32-C3-DevKitM-1 の GPIO8 はフルカラー LED なのでこの方法では点灯しない
-const int LED_PIN = 8;
+// ----- IMU (MPU6050 / MPU6500 / MPU9250 / ICM-20602 などの MPU 系) -----
+const int I2C_SDA_PIN = 8;
+const int I2C_SCL_PIN = 9;
+const uint8_t IMU_ADDR = 0x68;  // AD0 ピンが HIGH のモジュールは 0x69
+// IMU の向き。シリアルモニタで IMU と打ち、次のようにならなければ変える:
+//   右側を下げる → roll が +、機首 (FRONT) を下げる → pitch が +、上から見て時計回り → yaw が +
+// IMU は部品面を上にして付けること
+const bool IMU_SWAP_XY = false;  // IMU を 90 度回して付けたときは true
+const int IMU_ROLL_SIGN = 1;     // 逆なら -1
+const int IMU_PITCH_SIGN = 1;    // 逆なら -1
+const int IMU_YAW_SIGN = 1;      // 逆なら -1
+
+// ----- 姿勢制御 (機体ごとに要調整) -----
+const float MAX_ANGLE_DEG = 30;     // スティック最大のときの傾き
+const float MAX_YAW_RATE = 180;     // スティック最大のときの回転 (度/秒)
+const float ANGLE_P = 4.0;          // 傾きのずれ → 戻す速さ
+const float RATE_P = 0.0015;        // 回転の速さのずれ → モーター出力
+const float RATE_I = 0.01;
+const float RATE_D = 0.00003;
+const float YAW_P = 0.003;
+const float YAW_I = 0.01;
+const float I_LIMIT = 0.15;         // I の上限 (出力の 15%)
+const float I_MIN_THROTTLE = 0.3;   // これ以下のスロットル (接地中) では I をためない
+const float CRASH_ANGLE_DEG = 60;   // これ以上傾いたら墜落とみなしてモーター停止
+const float LEVEL_MAX_DEG = 15;     // 離陸前にこれ以上傾いていたら離陸しない
+const uint32_t CONTROL_INTERVAL_US = 4000;  // 250Hz
+
+// 状態表示 LED。GPIO8 は SDA に使うので、C3 Super Mini の内蔵 LED は使えない。使わない場合は -1
+const int LED_PIN = -1;
 const bool LED_ACTIVE_LOW = true;
 
-// RC 値 (マイクロ秒)
+// RC 値 (マイクロ秒の形式で持つ。1000 = 0%、2000 = 100%)
 const uint16_t RC_MIN = 1000;
 const uint16_t RC_MID = 1500;
 const uint16_t RC_MAX = 2000;
@@ -100,9 +128,7 @@ const uint16_t AUX_LOW = 1000;
 const uint16_t AUX_HIGH = 2000;
 
 // スロットル (機体ごとに要調整!)
-// 高度維持モードを使う場合は HOVER_THROTTLE = 1500 (中央 = 高度維持)。
-// 高度維持なしの場合は、その機体がホバリングするスロットル値を実測して設定する。
-const bool USE_ALT_HOLD = true;          // AUX2 で高度維持モードを有効にする
+// 高度維持はないので、HOVER_THROTTLE はその機体がちょうど浮くくらいの値を実測して設定する。
 const uint16_t THROTTLE_IDLE = 1100;     // アーム後のアイドル
 const uint16_t TAKEOFF_THROTTLE = 1650;  // 上昇中
 const uint16_t HOVER_THROTTLE = 1500;    // ホバリング
@@ -119,7 +145,6 @@ const int MAX_POWER_PERCENT = 70;         // PC から来る出力の上限
 const uint32_t MAX_MOVE_MS = 5000;
 
 const uint32_t LINK_TIMEOUT_MS = 1500;    // ハートビート途絶でフェイルセーフ着陸
-const uint32_t RC_INTERVAL_MS = 20;       // 50Hz
 const uint32_t STATE_INTERVAL_MS = 250;
 
 // ================================================
@@ -127,8 +152,8 @@ const uint32_t STATE_INTERVAL_MS = 250;
 enum State { DISARMED, ARMING, TAKING_OFF, HOVERING, MOVING, LANDING };
 const char* STATE_NAMES[] = {"DISARMED", "ARMING", "TAKING_OFF", "HOVERING", "MOVING", "LANDING"};
 
-// チャンネル順 AETR: roll, pitch, throttle, yaw, aux1(ARM), aux2(ALT HOLD), aux3, aux4
-enum { CH_ROLL, CH_PITCH, CH_THROTTLE, CH_YAW, CH_AUX1, CH_AUX2, CH_AUX3, CH_AUX4, NUM_CH };
+// roll, pitch, throttle, yaw, ARM
+enum { CH_ROLL, CH_PITCH, CH_THROTTLE, CH_YAW, CH_AUX1, NUM_CH };
 
 #if USE_BLE
 // Nordic UART Service
@@ -153,9 +178,28 @@ uint32_t stateStart = 0;
 uint32_t moveDuration = 0;
 int16_t moveRoll = 0, movePitch = 0, moveYaw = 0, moveThrottle = 0;
 uint32_t lastPacketMs = 0;
-uint32_t lastRcMs = 0;
+uint32_t lastControlUs = 0;
 uint32_t lastStateMs = 0;
 uint16_t rc[NUM_CH];
+
+// IMU / 姿勢
+bool imuOk = false;
+int imuFailCount = 0;
+float roll = 0, pitch = 0;                  // 度 (右下がり +、機首下げ +)
+float rollRate = 0, pitchRate = 0, yawRate = 0;  // 度/秒 (上から見て時計回り +)
+float gyroBias[3] = {0, 0, 0};
+float levelRoll = 0, levelPitch = 0;        // 離陸前に置いてあった傾き (これを水平とみなす)
+float calibSum[5];
+int calibCount = 0;
+bool imuPrint = false;
+
+// 制御
+float iRoll = 0, iPitch = 0, iYaw = 0;
+float prevRollRate = 0, prevPitchRate = 0;
+float motorOut[4] = {0, 0, 0, 0};
+int motorTestIndex = -1;
+float motorTestPower = 0;
+uint32_t motorTestUntil = 0;
 
 void setLed(bool on) {
   if (LED_PIN < 0) return;
@@ -200,12 +244,16 @@ const char* handleCommand(const char* cmd, const char* args) {
   if (strcmp(cmd, "HB") == 0) return NULL;
 
   if (strcmp(cmd, "ESTOP") == 0) {
+    motorTestUntil = 0;
     setState(DISARMED);
     Serial.println("[ESTOP] モーター停止");
     return NULL;
   }
   if (strcmp(cmd, "TAKEOFF") == 0) {
     if (state != DISARMED) return "already_flying";
+    if (!imuOk) return "no_imu";
+    motorTestUntil = 0;
+    startCalibration();
     setState(ARMING);
     return NULL;
   }
@@ -245,6 +293,22 @@ const char* handleCommand(const char* cmd, const char* args) {
     setState(MOVING);
     return NULL;
   }
+  if (strcmp(cmd, "IMU") == 0) {
+    imuPrint = !imuPrint;
+    if (!imuOk) Serial.println("[IMU] IMU が見つかっていません (配線とアドレスを確認)");
+    return NULL;
+  }
+  if (strcmp(cmd, "MOTOR") == 0) {
+    if (state != DISARMED) return "already_flying";
+    int n = 0, power = 0;
+    if (sscanf(args, "%d %d", &n, &power) != 2) return "bad_args";
+    if (n < 1 || n > 4 || power < 0 || power > MOTOR_TEST_MAX_PERCENT) return "bad_args";
+    motorTestIndex = n - 1;
+    motorTestPower = power / 100.0f;
+    motorTestUntil = millis() + MOTOR_TEST_MS;
+    if (SIMULATION) Serial.println("[MOTOR] SIMULATION=true なので実際には回りません");
+    return NULL;
+  }
   return "unknown_command";
 }
 
@@ -266,6 +330,28 @@ void processLine(char* buf) {
   else     snprintf(out, sizeof(out), "ACK %s %s", seq, cmd);
   reply(out);
   Serial.printf("[CMD] %s %s -> %s\n", cmd, args, err ? err : "OK");
+}
+
+// シリアルモニタから打ったコマンド (例: "MOTOR 1 20")。先頭の単語は大文字にする
+void receiveSerial() {
+  static char buf[64];
+  static int len = 0;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (len < (int)sizeof(buf) - 1) buf[len++] = c;
+      continue;
+    }
+    buf[len] = '\0';
+    for (int i = 0; i < len && buf[i] != ' '; i++) buf[i] = toupper(buf[i]);
+    if (len > 0) {
+      char line[72];
+      snprintf(line, sizeof(line), "0 %s", buf);
+      processLine(line);
+    }
+    len = 0;
+  }
 }
 
 #if USE_BLE
@@ -313,9 +399,6 @@ void updateRc() {
   for (int i = 0; i < NUM_CH; i++) rc[i] = RC_MID;
   rc[CH_THROTTLE] = RC_MIN;
   rc[CH_AUX1] = AUX_LOW;
-  rc[CH_AUX2] = AUX_LOW;
-  rc[CH_AUX3] = AUX_LOW;
-  rc[CH_AUX4] = AUX_LOW;
 
   switch (state) {
     case DISARMED:
@@ -323,7 +406,16 @@ void updateRc() {
 
     case ARMING:
       rc[CH_AUX1] = AUX_HIGH;
-      if (t >= ARM_DELAY_MS) setState(TAKING_OFF);
+      if (t >= ARM_DELAY_MS) {
+        // アーム中 (モーター停止) に IMU のずれを測っておき、ここで確定する
+        const char* err = finishCalibration();
+        if (err) {
+          Serial.printf("[ARM] 離陸を中止: %s\n", err);
+          setState(DISARMED);
+        } else {
+          setState(TAKING_OFF);
+        }
+      }
       break;
 
     case TAKING_OFF:
@@ -347,22 +439,18 @@ void updateRc() {
       // fallthrough
     case HOVERING:
       rc[CH_AUX1] = AUX_HIGH;
-      rc[CH_AUX2] = USE_ALT_HOLD ? AUX_HIGH : AUX_LOW;
       rc[CH_THROTTLE] = HOVER_THROTTLE + (state == MOVING ? moveThrottle : 0);
       break;
 
     case LANDING:
       rc[CH_AUX1] = AUX_HIGH;
-      rc[CH_AUX2] = USE_ALT_HOLD ? AUX_HIGH : AUX_LOW;
       if (t < LAND_DESCEND_MS) {
         rc[CH_THROTTLE] = LAND_THROTTLE;
       } else if (t < LAND_DESCEND_MS + LAND_SETTLE_MS) {
-        rc[CH_AUX2] = AUX_LOW;
         rc[CH_THROTTLE] = RC_MIN;
       } else {
         setState(DISARMED);
         rc[CH_AUX1] = AUX_LOW;
-        rc[CH_AUX2] = AUX_LOW;
         rc[CH_THROTTLE] = RC_MIN;
       }
       break;
@@ -371,28 +459,225 @@ void updateRc() {
   for (int i = 0; i < NUM_CH; i++) rc[i] = constrain(rc[i], RC_MIN, RC_MAX);
 }
 
-// --- MSP 送信 ---------------------------------------------------------------
+// --- モーター ---------------------------------------------------------------
 
-const uint8_t MSP_SET_RAW_RC = 200;
-
-void sendMspRawRc() {
-  uint8_t frame[6 + NUM_CH * 2];
-  uint8_t size = NUM_CH * 2;
-  frame[0] = '$';
-  frame[1] = 'M';
-  frame[2] = '<';
-  frame[3] = size;
-  frame[4] = MSP_SET_RAW_RC;
-  uint8_t checksum = size ^ MSP_SET_RAW_RC;
-  for (int i = 0; i < NUM_CH; i++) {
-    uint8_t lo = rc[i] & 0xFF;
-    uint8_t hi = rc[i] >> 8;
-    frame[5 + i * 2] = lo;
-    frame[6 + i * 2] = hi;
-    checksum ^= lo ^ hi;
+void setupMotors() {
+  for (int i = 0; i < 4; i++) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcAttach(MOTOR_PINS[i], PWM_FREQ, PWM_BITS);
+#else
+    ledcSetup(i, PWM_FREQ, PWM_BITS);
+    ledcAttachPin(MOTOR_PINS[i], i);
+#endif
   }
-  frame[5 + size] = checksum;
-  FcSerial.write(frame, sizeof(frame));
+  writeMotors();
+}
+
+// motorOut (0.0〜1.0) をピンに出す。SIMULATION のときは常に 0
+void writeMotors() {
+  const uint32_t maxDuty = (1u << PWM_BITS) - 1;
+  for (int i = 0; i < 4; i++) {
+    float m = SIMULATION ? 0.0f : constrain(motorOut[i], 0.0f, 1.0f);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    ledcWrite(MOTOR_PINS[i], (uint32_t)(m * maxDuty));
+#else
+    ledcWrite(i, (uint32_t)(m * maxDuty));
+#endif
+  }
+}
+
+// --- IMU (MPU 系) -----------------------------------------------------------
+
+void imuWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(IMU_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  Wire.endTransmission();
+}
+
+// 生の値を読み、機体の向き (x 前、y 左、z 上) にそろえて返す。加速度は g、角速度は 度/秒
+bool imuReadRaw(float acc[3], float gyro[3]) {
+  Wire.beginTransmission(IMU_ADDR);
+  Wire.write(0x3B);  // ACCEL_XOUT_H から 14 バイト
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((int)IMU_ADDR, 14) != 14) return false;
+  int16_t v[7];
+  for (int i = 0; i < 7; i++) {
+    int hi = Wire.read();
+    int lo = Wire.read();
+    v[i] = (int16_t)((hi << 8) | lo);
+  }
+  for (int i = 0; i < 3; i++) {
+    acc[i] = v[i] / 4096.0f;       // ±8g
+    gyro[i] = v[i + 4] / 65.5f;    // ±500 度/秒  (v[3] は温度)
+  }
+  if (IMU_SWAP_XY) {
+    float t = acc[0]; acc[0] = acc[1]; acc[1] = t;
+    t = gyro[0]; gyro[0] = gyro[1]; gyro[1] = t;
+  }
+  return true;
+}
+
+// 加速度から求めた傾き (度)
+void accelAngles(const float acc[3], float* r, float* p) {
+  *r = IMU_ROLL_SIGN * atan2f(acc[1], acc[2]) * RAD_TO_DEG;
+  *p = IMU_PITCH_SIGN * atan2f(-acc[0], sqrtf(acc[1] * acc[1] + acc[2] * acc[2])) * RAD_TO_DEG;
+}
+
+void setupImu() {
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  Wire.setClock(400000);
+
+  Wire.beginTransmission(IMU_ADDR);
+  Wire.write(0x75);  // WHO_AM_I
+  uint8_t who = 0xFF;
+  if (Wire.endTransmission(false) == 0 && Wire.requestFrom((int)IMU_ADDR, 1) == 1) who = Wire.read();
+  if (who == 0xFF || who == 0x00) {
+    Serial.printf("[IMU] 0x%02X に IMU が見つかりません (配線・3V3・アドレスを確認)。離陸できません\n",
+                  IMU_ADDR);
+    return;
+  }
+  imuWrite(0x6B, 0x80);  // リセット
+  delay(100);
+  imuWrite(0x6B, 0x01);  // スリープ解除、ジャイロのクロックを使う
+  imuWrite(0x19, 0x00);  // サンプリング分周なし
+  imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす)
+  imuWrite(0x1B, 0x08);  // ジャイロ ±500 度/秒
+  imuWrite(0x1C, 0x10);  // 加速度 ±8g
+  delay(50);
+
+  // 起動時に一度ジャイロのずれを測る (離陸のたびにも測り直す)
+  float acc[3], gyro[3], sum[3] = {0, 0, 0};
+  int n = 0;
+  for (int i = 0; i < 300; i++) {
+    if (imuReadRaw(acc, gyro)) {
+      for (int k = 0; k < 3; k++) sum[k] += gyro[k];
+      n++;
+    }
+    delay(2);
+  }
+  if (n < 100) {
+    Serial.println("[IMU] 値が読めません (配線を確認)。離陸できません");
+    return;
+  }
+  for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
+  accelAngles(acc, &roll, &pitch);
+  imuOk = true;
+  Serial.printf("[IMU] OK (WHO_AM_I=0x%02X)\n", who);
+}
+
+void startCalibration() {
+  for (int k = 0; k < 5; k++) calibSum[k] = 0;
+  calibCount = 0;
+}
+
+// 戻り値: NULL = OK、それ以外 = 離陸しない理由
+const char* finishCalibration() {
+  if (calibCount < 50) return "IMU の値が読めません";
+  for (int k = 0; k < 3; k++) gyroBias[k] = calibSum[k] / calibCount;
+  float r = calibSum[3] / calibCount, p = calibSum[4] / calibCount;
+  if (fabsf(r) > LEVEL_MAX_DEG || fabsf(p) > LEVEL_MAX_DEG) return "傾きすぎです。水平な場所に置いてください";
+  levelRoll = r;
+  levelPitch = p;
+  roll = 0;
+  pitch = 0;
+  return NULL;
+}
+
+// --- 姿勢制御 ---------------------------------------------------------------
+
+void resetPid() {
+  iRoll = iPitch = iYaw = 0;
+  prevRollRate = rollRate;
+  prevPitchRate = pitchRate;
+}
+
+void stopMotors() {
+  for (int i = 0; i < 4; i++) motorOut[i] = 0;
+}
+
+void controlStep(float dt) {
+  // 1. IMU を読んで傾きを更新する (ジャイロと加速度を混ぜる相補フィルタ)
+  float acc[3], gyro[3];
+  if (imuOk && imuReadRaw(acc, gyro)) {
+    imuFailCount = 0;
+    float ar, ap;
+    accelAngles(acc, &ar, &ap);
+    if (state == ARMING) {
+      for (int k = 0; k < 3; k++) calibSum[k] += gyro[k];
+      calibSum[3] += ar;
+      calibSum[4] += ap;
+      calibCount++;
+    }
+    rollRate = IMU_ROLL_SIGN * (gyro[0] - gyroBias[0]);
+    pitchRate = IMU_PITCH_SIGN * (gyro[1] - gyroBias[1]);
+    yawRate = -IMU_YAW_SIGN * (gyro[2] - gyroBias[2]);
+    const float ALPHA = 0.99f;
+    roll = ALPHA * (roll + rollRate * dt) + (1 - ALPHA) * (ar - levelRoll);
+    pitch = ALPHA * (pitch + pitchRate * dt) + (1 - ALPHA) * (ap - levelPitch);
+  } else if (imuOk && ++imuFailCount > 25) {
+    // 0.1 秒読めなければ、そのまま飛び続けるより止めるほうが安全
+    if (state != DISARMED) {
+      Serial.println("[IMU] 読めなくなりました -> モーター停止");
+      setState(DISARMED);
+    }
+  }
+
+  // 2. 停止中: モーターテスト以外は止める
+  float thr = (rc[CH_THROTTLE] - RC_MIN) / (float)(RC_MAX - RC_MIN);
+  bool armed = rc[CH_AUX1] > RC_MID && state != DISARMED && state != ARMING;
+  if (!armed || thr < 0.05f) {
+    stopMotors();
+    if (state == DISARMED && motorTestUntil && (int32_t)(millis() - motorTestUntil) < 0) {
+      motorOut[motorTestIndex] = motorTestPower;
+    } else {
+      motorTestUntil = 0;
+    }
+    resetPid();
+    writeMotors();
+    return;
+  }
+
+  // 3. ひっくり返ったらすぐ止める
+  if (fabsf(roll) > CRASH_ANGLE_DEG || fabsf(pitch) > CRASH_ANGLE_DEG) {
+    Serial.printf("[CRASH] 傾きすぎ (roll=%.0f pitch=%.0f) -> モーター停止\n", roll, pitch);
+    setState(DISARMED);
+    stopMotors();
+    writeMotors();
+    return;
+  }
+
+  // 4. 目標の傾き → 目標の回転速度 → モーター出力 (PID)
+  float targetRoll = (rc[CH_ROLL] - RC_MID) / 500.0f * MAX_ANGLE_DEG;
+  float targetPitch = (rc[CH_PITCH] - RC_MID) / 500.0f * MAX_ANGLE_DEG;
+  float targetYawRate = (rc[CH_YAW] - RC_MID) / 500.0f * MAX_YAW_RATE;
+
+  float errRollRate = ANGLE_P * (targetRoll - roll) - rollRate;
+  float errPitchRate = ANGLE_P * (targetPitch - pitch) - pitchRate;
+  float errYawRate = targetYawRate - yawRate;
+
+  if (thr > I_MIN_THROTTLE) {  // 接地中は I をためない
+    iRoll = constrain(iRoll + RATE_I * errRollRate * dt, -I_LIMIT, I_LIMIT);
+    iPitch = constrain(iPitch + RATE_I * errPitchRate * dt, -I_LIMIT, I_LIMIT);
+    iYaw = constrain(iYaw + YAW_I * errYawRate * dt, -I_LIMIT, I_LIMIT);
+  }
+  float uRoll = RATE_P * errRollRate + iRoll - RATE_D * (rollRate - prevRollRate) / dt;
+  float uPitch = RATE_P * errPitchRate + iPitch - RATE_D * (pitchRate - prevPitchRate) / dt;
+  float uYaw = YAW_P * errYawRate + iYaw;
+  prevRollRate = rollRate;
+  prevPitchRate = pitchRate;
+
+  // 5. 4 つのモーターに配分する (ミキサー)
+  //   uRoll  + : 右に傾けたい → 左側 (M1, M4) を強く
+  //   uPitch + : 前に傾けたい → 後ろ (M3, M4) を強く
+  //   uYaw   + : 時計回りに回りたい → 反時計回りのプロペラを強く
+  const float sideRoll[4] = {+1, -1, -1, +1};
+  const float sidePitch[4] = {-1, -1, +1, +1};
+  for (int i = 0; i < 4; i++) {
+    float yawSign = MOTOR_CW[i] ? -1.0f : 1.0f;
+    motorOut[i] = constrain(thr + sideRoll[i] * uRoll + sidePitch[i] * uPitch + yawSign * uYaw, 0.0f, 1.0f);
+  }
+  writeMotors();
 }
 
 // --- セットアップ / ループ ---------------------------------------------------
@@ -518,11 +803,12 @@ void setupWifi() {
 #endif
 
 void setup() {
+  setupMotors();  // 最初にモーターを止めた状態にする
   Serial.begin(115200);
   delay(1000);  // USB CDC の接続待ち (起動直後のログを取りこぼさないように)
   if (LED_PIN >= 0) pinMode(LED_PIN, OUTPUT);
   setLed(false);
-  FcSerial.begin(FC_BAUD, SERIAL_8N1, FC_RX_PIN, FC_TX_PIN);
+  setupImu();
 #if USE_BLE
   setupBle();
 #else
@@ -535,15 +821,18 @@ void setup() {
 
 void loop() {
   receivePackets();
+  receiveSerial();
+
+  uint32_t nowUs = micros();
+  if (nowUs - lastControlUs >= CONTROL_INTERVAL_US) {
+    float dt = (nowUs - lastControlUs) / 1e6f;
+    if (dt > 0.02f) dt = 0.02f;  // 起動直後や処理が詰まったとき
+    lastControlUs = nowUs;
+    updateRc();
+    controlStep(dt);
+  }
 
   uint32_t now = millis();
-  if (now - lastRcMs >= RC_INTERVAL_MS) {
-    lastRcMs = now;
-    updateRc();
-    if (!SIMULATION) sendMspRawRc();
-    // FC からの MSP 応答は使わないので読み捨てる
-    while (FcSerial.available()) FcSerial.read();
-  }
 
   if (now - lastStateMs >= STATE_INTERVAL_MS) {
     lastStateMs = now;
@@ -552,7 +841,14 @@ void loop() {
              STATE_NAMES[state], rc[CH_THROTTLE], rc[CH_ROLL], rc[CH_PITCH], rc[CH_YAW],
              rc[CH_AUX1] > RC_MID ? 1 : 0);
     reply(out);
-    if (SIMULATION && state != DISARMED) Serial.println(out);
+    if (SIMULATION && state != DISARMED) {
+      Serial.printf("%s  M1〜4=%.0f/%.0f/%.0f/%.0f%%\n", out, motorOut[0] * 100, motorOut[1] * 100,
+                    motorOut[2] * 100, motorOut[3] * 100);
+    }
+    if (imuPrint) {
+      Serial.printf("[IMU] roll=%+6.1f  pitch=%+6.1f  yaw速度=%+7.1f 度/秒%s\n", roll, pitch, yawRate,
+                    imuOk ? "" : "  (IMU なし)");
+    }
   }
 
 #if USE_BLE
@@ -584,5 +880,5 @@ void loop() {
   bool linkOk = now - lastPacketMs < LINK_TIMEOUT_MS;
   setLed(state != DISARMED && (linkOk || (now / 200) % 2));
 
-  delay(1);  // シングルコアの C3 で WiFi 処理に時間を譲る
+  delay(1);  // シングルコアの C3 で通信処理に時間を譲る
 }
