@@ -25,6 +25,8 @@
  *   IMU          傾きの表示 ON/OFF (IMU の向きの確認)
  *   MOTOR 1 20   モーター 1 を 20% で 2 秒回す (停止中のみ。プロペラは外す)
  *   ID 5         Bluetooth の名前を DroneVoice-5 にする (保存され、再起動する。ID 0 で元に戻す)
+ *   FLIP AUTO    IMU が裏返し (部品面が下) かどうかを、起動したときの向きで自動で決める (はじめはこれ)
+ *   FLIP 1       IMU を裏返しに固定する (FLIP 0 = 表向きに固定。どちらも保存される)
  *   ESTOP        すぐ全モーター停止
  *
  * 必ずプロペラを外して動作確認してから飛行させること。
@@ -107,11 +109,16 @@ const int I2C_SCL_PIN = 9;
 const uint8_t IMU_ADDR = 0x68;  // AD0 ピンが HIGH のモジュールは 0x69 (見つからなければ自動でもう片方も試す)
 // IMU の向き。シリアルモニタで IMU と打ち、次のようにならなければ変える:
 //   右側を下げる → roll が +、機首 (FRONT) を下げる → pitch が +、上から見て時計回り → yaw が +
-// IMU は部品面を上にして付けること
+// IMU が裏返し (部品面が下) に付いていても、起動したときに自動で見分ける (機体は表向きに置いて電源を入れる)。
+// 裏返しのとき roll と pitch の片方が逆になるなら、シリアルモニタで FLIP 2 と打つ (機体ごとに保存される)
 const bool IMU_SWAP_XY = false;  // IMU を 90 度回して付けたときは true
 const int IMU_ROLL_SIGN = 1;     // 逆なら -1
 const int IMU_PITCH_SIGN = 1;    // 逆なら -1
 const int IMU_YAW_SIGN = 1;      // 逆なら -1
+// 0 = 部品面が上、1 = 裏返し (前後の線を軸にひっくり返した)、2 = 裏返し (左右の線を軸にひっくり返した)
+int imuFlip = 0;
+// true = 起動したときの向きで、裏返しかどうかを自動で決める (FLIP 0/1/2 と打つと固定になる)
+bool imuFlipAuto = true;
 
 // ----- 姿勢制御 (機体ごとに要調整) -----
 const float MAX_ANGLE_DEG = 30;     // スティック最大のときの傾き
@@ -364,6 +371,26 @@ const char* handleCommand(const char* cmd, const char* args) {
     i2cRestart(imuSda, imuScl, imuClock ? imuClock : 400000);
     return NULL;
   }
+  if (strcmp(cmd, "FLIP") == 0) {  // IMU を裏返しに付けたときの設定 (すぐ効き、保存される)
+    if (state != DISARMED) return "already_flying";
+    int f = -2;
+    if (args && strcasecmp(args, "AUTO") == 0) f = -1;
+    else if (sscanf(args ? args : "", "%d", &f) != 1 || f < 0 || f > 2) return "bad_args";
+    Preferences prefs;
+    prefs.begin("drone", false);
+    prefs.putInt("flip", f);
+    prefs.end();
+    if (f < 0) {
+      // 自動に戻すときは、起動しなおして置いた向きから判断させる
+      Serial.println("[IMU] FLIP を自動にしました。再起動します (表向きに置いておいてください)");
+      restartAtMs = millis() + 500;
+      return NULL;
+    }
+    imuFlip = f;
+    imuFlipAuto = false;
+    Serial.printf("[IMU] FLIP %d に固定しました。IMU と打って、置いたときに roll と pitch が 0 に近いか確かめてください\n", f);
+    return NULL;
+  }
   if (strcmp(cmd, "ID") == 0) {
     if (state != DISARMED) return "already_flying";
     int id = -1;
@@ -478,7 +505,12 @@ void updateRc() {
         // アーム中 (モーター停止) に IMU のずれを測っておき、ここで確定する
         const char* err = finishCalibration();
         if (err) {
-          Serial.printf("[ARM] 離陸を中止: %s\n", err);
+          Serial.printf("[ARM] 離陸を中止: %s\n", strcmp(err, "tilted") == 0
+                        ? "傾きすぎです。水平な場所に置いてください (IMU が裏返しなら FLIP 1)"
+                        : "IMU の値が読めません");
+          char out[48];
+          snprintf(out, sizeof(out), "NAK 0 TAKEOFF %s", err);  // アプリにも理由を知らせる
+          reply(out);
           setState(DISARMED);
         } else {
           setState(TAKING_OFF);
@@ -582,6 +614,12 @@ bool imuReadRaw(float acc[3], float gyro[3]) {
   if (IMU_SWAP_XY) {
     float t = acc[0]; acc[0] = acc[1]; acc[1] = t;
     t = gyro[0]; gyro[0] = gyro[1]; gyro[1] = t;
+  }
+  if (imuFlip) {
+    // 裏返しなら上下 (z) が逆になり、ひっくり返した軸と直角の向きも逆になる
+    int k = imuFlip == 1 ? 1 : 0;
+    acc[k] = -acc[k]; gyro[k] = -gyro[k];
+    acc[2] = -acc[2]; gyro[2] = -gyro[2];
   }
   return true;
 }
@@ -822,10 +860,26 @@ void setupImu() {
     Serial.printf("[IMU] 値がおかしいです (重力 %.2fg、1g くらいのはず)。配線か IMU を確認してください。離陸できません\n", g1);
     return;
   }
+  // 自動のとき: 上下が逆に読めたら、IMU が裏返しに付いていると判断して FLIP 1 として読む
+  // (機体は表向きに置いて電源を入れる前提。測り終えた値も同じように向きを直す)
+  bool autoFlipped = false;
+  if (imuFlipAuto && acc[2] < -0.5f) {
+    imuFlip = 1;
+    autoFlipped = true;
+    acc[1] = -acc[1]; acc[2] = -acc[2];
+    sum[1] = -sum[1]; sum[2] = -sum[2];
+  }
   for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
   accelAngles(acc, &roll, &pitch);
   imuOk = true;
-  Serial.printf("[IMU] OK (アドレス 0x%02X、WHO_AM_I=0x%02X)\n", imuAddr, who);
+  Serial.printf("[IMU] OK (アドレス 0x%02X、WHO_AM_I=0x%02X、FLIP %d%s)\n", imuAddr, who, imuFlip,
+                imuFlipAuto ? " 自動" : " 固定");
+  if (autoFlipped) {
+    Serial.println("[IMU] IMU が裏返しに付いているので、裏返しとして読みます (自動)");
+  } else if (acc[2] < -0.5f) {
+    Serial.println("[IMU] 上下が逆です (傾きすぎで離陸できません)。機体が裏返しなら表に戻してください。"
+                   "IMU を裏返しに付けたなら、シリアルモニタで FLIP AUTO か FLIP 1 と打ってください");
+  }
 }
 
 void startCalibration() {
@@ -833,13 +887,16 @@ void startCalibration() {
   calibCount = 0;
 }
 
-// 戻り値: NULL = OK、それ以外 = 離陸しない理由
+// 戻り値: NULL = OK、それ以外 = 離陸しない理由 (アプリに送る短い名前)
 const char* finishCalibration() {
   if (!imuOk && SIMULATION) return NULL;  // IMU なしのシミュレーションでは測らない
-  if (calibCount < 50) return "IMU の値が読めません";
+  if (calibCount < 50) return "imu_read";
   for (int k = 0; k < 3; k++) gyroBias[k] = calibSum[k] / calibCount;
   float r = calibSum[3] / calibCount, p = calibSum[4] / calibCount;
-  if (fabsf(r) > LEVEL_MAX_DEG || fabsf(p) > LEVEL_MAX_DEG) return "傾きすぎです。水平な場所に置いてください";
+  if (fabsf(r) > LEVEL_MAX_DEG || fabsf(p) > LEVEL_MAX_DEG) {
+    Serial.printf("[ARM] 傾き roll=%.1f pitch=%.1f (%.0f 度まで)\n", r, p, LEVEL_MAX_DEG);
+    return "tilted";
+  }
   levelRoll = r;
   levelPitch = p;
   roll = 0;
@@ -1124,6 +1181,9 @@ void makeBleName() {
   Preferences prefs;
   prefs.begin("drone", true);
   int id = prefs.getInt("id", 0);
+  int flip = prefs.getInt("flip", -1);  // IMU の向きも一緒に読んでおく (-1 = 自動)
+  imuFlipAuto = flip < 0;
+  imuFlip = flip < 0 ? 0 : flip;
   prefs.end();
   if (id > 0) {
     snprintf(bleName, sizeof(bleName), "%s-%d", BLE_NAME_PREFIX, id);

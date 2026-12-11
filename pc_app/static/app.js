@@ -154,12 +154,16 @@ const NAK_KID = {
   not_flying: "まだ とんで いないよ",
   not_hovering: "まだ とんで いないよ。さきに「とんで」って いってね",
   no_imu: "ドローンの センサーが みつからないよ。おとなの ひとに みてもらってね",
+  tilted: "ドローンが かたむいて いるよ。たいらな ところに おいてね",
+  imu_read: "ドローンの センサーが よめないよ。おとなの ひとに みてもらってね",
 };
 const NAK_REASONS = {
   already_flying: "すでに飛行中です", not_flying: "飛行していません",
   not_hovering: "ホバリング中のみ移動できます", bad_args: "引数が不正です",
   bad_direction: "方向が不正です", unknown_command: "未知のコマンドです",
   no_imu: "IMU が見つからないため離陸できません (配線を確認)",
+  tilted: "傾きすぎのため離陸を中止しました (水平に置く。IMU が裏返しならシリアルで FLIP 1)",
+  imu_read: "IMU の値が読めないため離陸を中止しました (配線を確認)",
 };
 
 function bleReady() {
