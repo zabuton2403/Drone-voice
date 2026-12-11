@@ -1,6 +1,9 @@
 # Wi-Fi の認証情報
 esp32/**/secrets.h
 
+# Arduino IDE の「コンパイル済みバイナリをエクスポート」で出る
+esp32/**/build/
+
 # Python
 __pycache__/
 *.pyc

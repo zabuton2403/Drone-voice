@@ -19,14 +19,16 @@
  *   VBAT       : 机上テスト中はつながない (ESP32 は USB 給電)
  *
  * 高度センサはないので、ホバリングは「決まったスロットルで浮くだけ」。
- * バッテリーが減ると下がっていく。HOVER_THROTTLE などは機体に合わせて調整すること。
+ * バッテリーが減ると下がっていく。ホバリングの強さは POWER コマンドで機体に合わせて調整すること。
  *
  * シリアルモニタ (115200、改行コード「LF」) から打てる確認用コマンド:
  *   IMU          傾きの表示 ON/OFF (IMU の向きの確認)
  *   MOTOR 1 20   モーター 1 を 20% で 2 秒回す (停止中のみ。プロペラは外す)
  *   ID 5         Bluetooth の名前を DroneVoice-5 にする (保存され、再起動する。ID 0 で元に戻す)
  *   FLIP AUTO    IMU が裏返し (部品面が下) かどうかを、起動したときの向きで自動で決める (はじめはこれ)
- *   FLIP 1       IMU を裏返しに固定する (FLIP 0 = 表向きに固定。どちらも保存される)
+ *   FLIP 1       IMU を裏返し (基板の X が右、Y が後ろ) に固定する (FLIP 0 = 表向きに固定。どれも保存される)
+ *   FLIP 2       IMU を裏返し (基板の X が前、Y が右) に固定する (FLIP 1 で roll と pitch が合わないとき)
+ *   POWER 70     ホバリングの強さを 70% にする (30〜95。保存される。上昇は +15%、下降は -12%)
  *   ESTOP        すぐ全モーター停止
  *
  * 必ずプロペラを外して動作確認してから飛行させること。
@@ -110,12 +112,12 @@ const uint8_t IMU_ADDR = 0x68;  // AD0 ピンが HIGH のモジュールは 0x69
 // IMU の向き。シリアルモニタで IMU と打ち、次のようにならなければ変える:
 //   右側を下げる → roll が +、機首 (FRONT) を下げる → pitch が +、上から見て時計回り → yaw が +
 // IMU が裏返し (部品面が下) に付いていても、起動したときに自動で見分ける (機体は表向きに置いて電源を入れる)。
-// 裏返しのとき roll と pitch の片方が逆になるなら、シリアルモニタで FLIP 2 と打つ (機体ごとに保存される)
-const bool IMU_SWAP_XY = false;  // IMU を 90 度回して付けたときは true
+// 裏返しのときは、機体の裏に IMU 基板の X が右 (M1→M2)、Y が後ろ (M2→M3) を向くように付けてある前提 (FLIP 1)
+const bool IMU_SWAP_XY = false;  // 部品面が上で、IMU を 90 度回して付けたときは true
 const int IMU_ROLL_SIGN = 1;     // 逆なら -1
 const int IMU_PITCH_SIGN = 1;    // 逆なら -1
 const int IMU_YAW_SIGN = 1;      // 逆なら -1
-// 0 = 部品面が上、1 = 裏返し (前後の線を軸にひっくり返した)、2 = 裏返し (左右の線を軸にひっくり返した)
+// 0 = 部品面が上 (X が前、Y が左)、1 = 裏返し (X が右、Y が後ろ)、2 = 裏返し (X が前、Y が右)
 int imuFlip = 0;
 // true = 起動したときの向きで、裏返しかどうかを自動で決める (FLIP 0/1/2 と打つと固定になる)
 bool imuFlipAuto = true;
@@ -147,11 +149,14 @@ const uint16_t AUX_LOW = 1000;
 const uint16_t AUX_HIGH = 2000;
 
 // スロットル (機体ごとに要調整!)
-// 高度維持はないので、HOVER_THROTTLE はその機体がちょうど浮くくらいの値を実測して設定する。
+// 高度維持はないので、ホバリングの強さはその機体がちょうど浮くくらいの値を実測して設定する。
+// シリアルモニタで POWER 70 のように打つと変わり、機体ごとに保存される (上昇・下降の強さも一緒に決まる)
 const uint16_t THROTTLE_IDLE = 1100;     // アーム後のアイドル
-const uint16_t TAKEOFF_THROTTLE = 1650;  // 上昇中
-const uint16_t HOVER_THROTTLE = 1500;    // ホバリング
-const uint16_t LAND_THROTTLE = 1380;     // ゆっくり下降
+const int HOVER_PERCENT_DEFAULT = 50;
+const int TAKEOFF_EXTRA = 150;           // 上昇はホバリングより 15% 強く
+const int LAND_LESS = 120;               // 下降はホバリングより 12% 弱く
+int hoverPercent = HOVER_PERCENT_DEFAULT;
+uint16_t hoverThrottle = 1500, takeoffThrottle = 1650, landThrottle = 1380;  // setHoverPercent() で決まる
 
 const uint32_t ARM_DELAY_MS = 1500;       // アームしてからスロットルを上げるまで
 const uint32_t TAKEOFF_RAMP_MS = 1000;    // アイドル -> 上昇スロットルまでの時間
@@ -212,6 +217,9 @@ uint8_t imuAddr = IMU_ADDR;
 uint32_t imuClock = 400000;  // IMU との通信の速さ (setupImu で確実に読める速さを選ぶ)
 int imuSda = I2C_SDA_PIN, imuScl = I2C_SCL_PIN;  // IMU が見つかったピン (逆につながっていると入れ替わる)
 int imuFailCount = 0;
+const int IMU_FROZEN_READS = 20;  // まったく同じ値がこの回数続いたら、IMU が止まったとみなす
+bool imuFrozenCheck = true;       // I2CTEST で眠らせて試すときだけ false
+int imuSameCount = 0;
 float roll = 0, pitch = 0;                  // 度 (右下がり +、機首下げ +)
 float rollRate = 0, pitchRate = 0, yawRate = 0;  // 度/秒 (上から見て時計回り +)
 float gyroBias[3] = {0, 0, 0};
@@ -238,6 +246,14 @@ void setState(State s) {
   state = s;
   stateStart = millis();
   Serial.printf("[STATE] %s\n", STATE_NAMES[s]);
+}
+
+// ホバリングの強さ (%) から、ホバリング・上昇・下降のスロットルを決める
+void setHoverPercent(int pct) {
+  hoverPercent = pct;
+  hoverThrottle = 1000 + pct * 10;
+  takeoffThrottle = min(2000, hoverThrottle + TAKEOFF_EXTRA);
+  landThrottle = hoverThrottle - LAND_LESS;
 }
 
 bool isFlying() {
@@ -360,15 +376,30 @@ const char* handleCommand(const char* cmd, const char* args) {
         delay(10);
         int ok = 0;
         float a[3], g[3];
+        imuFrozenCheck = false;  // 眠らせると値が止まるので、ここでは止まったか調べない
         for (int i = 0; i < 100; i++) {
           if (imuReadRaw(a, g)) ok++;
           delay(2);
         }
+        imuFrozenCheck = true;
         Serial.printf("[I2C] IMU %s・%ukHz: 100 回中 %d 回読めた\n", awake ? "起きている" : "眠っている",
                       (unsigned)(clk / 1000), ok);
       }
     }
     i2cRestart(imuSda, imuScl, imuClock ? imuClock : 400000);
+    return NULL;
+  }
+  if (strcmp(cmd, "POWER") == 0) {  // ホバリングの強さ (%)。すぐ効き、保存される
+    if (state != DISARMED) return "already_flying";
+    int pct = 0;
+    if (sscanf(args ? args : "", "%d", &pct) != 1 || pct < 30 || pct > 95) return "bad_args";
+    Preferences prefs;
+    prefs.begin("drone", false);
+    prefs.putInt("hover", pct);
+    prefs.end();
+    setHoverPercent(pct);
+    Serial.printf("[POWER] ホバリング %d%%、上昇 %d%%、下降 %d%% にしました\n", pct,
+                  (takeoffThrottle - 1000) / 10, (landThrottle - 1000) / 10);
     return NULL;
   }
   if (strcmp(cmd, "FLIP") == 0) {  // IMU を裏返しに付けたときの設定 (すぐ効き、保存される)
@@ -521,9 +552,9 @@ void updateRc() {
     case TAKING_OFF:
       rc[CH_AUX1] = AUX_HIGH;
       if (t < TAKEOFF_RAMP_MS) {
-        rc[CH_THROTTLE] = THROTTLE_IDLE + (int32_t)(TAKEOFF_THROTTLE - THROTTLE_IDLE) * t / TAKEOFF_RAMP_MS;
+        rc[CH_THROTTLE] = THROTTLE_IDLE + (int32_t)(takeoffThrottle - THROTTLE_IDLE) * t / TAKEOFF_RAMP_MS;
       } else {
-        rc[CH_THROTTLE] = TAKEOFF_THROTTLE;
+        rc[CH_THROTTLE] = takeoffThrottle;
         if (t >= TAKEOFF_RAMP_MS + TAKEOFF_CLIMB_MS) setState(HOVERING);
       }
       break;
@@ -539,13 +570,13 @@ void updateRc() {
       // fallthrough
     case HOVERING:
       rc[CH_AUX1] = AUX_HIGH;
-      rc[CH_THROTTLE] = HOVER_THROTTLE + (state == MOVING ? moveThrottle : 0);
+      rc[CH_THROTTLE] = hoverThrottle + (state == MOVING ? moveThrottle : 0);
       break;
 
     case LANDING:
       rc[CH_AUX1] = AUX_HIGH;
       if (t < LAND_DESCEND_MS) {
-        rc[CH_THROTTLE] = LAND_THROTTLE;
+        rc[CH_THROTTLE] = landThrottle;
       } else if (t < LAND_DESCEND_MS + LAND_SETTLE_MS) {
         rc[CH_THROTTLE] = RC_MIN;
       } else {
@@ -595,6 +626,15 @@ void imuWrite(uint8_t reg, uint8_t val) {
   Wire.endTransmission();
 }
 
+// IMU を起こして設定する (起動時と、IMU が止まったときの起こし直しに使う)
+void imuConfigure() {
+  imuWrite(0x6B, 0x01);  // スリープ解除、ジャイロのクロックを使う
+  imuWrite(0x19, 0x00);  // サンプリング分周なし
+  imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす)
+  imuWrite(0x1B, 0x08);  // ジャイロ ±500 度/秒
+  imuWrite(0x1C, 0x10);  // 加速度 ±8g
+}
+
 // 生の値を読み、機体の向き (x 前、y 左、z 上) にそろえて返す。加速度は g、角速度は 度/秒
 bool imuReadRaw(float acc[3], float gyro[3]) {
   Wire.beginTransmission(imuAddr);
@@ -607,19 +647,32 @@ bool imuReadRaw(float acc[3], float gyro[3]) {
     int lo = Wire.read();
     v[i] = (int16_t)((hi << 8) | lo);
   }
+  // IMU の電源が一瞬切れると、IMU は眠った状態で起き直し、最後の値を返し続ける (読み取りは成功する)。
+  // 本物の値は細かく揺れるので、まったく同じ値が続いたら「止まった」とみなして読み取り失敗にする
+  static int16_t lastV[7];
+  if (memcmp(v, lastV, sizeof(v)) == 0) {
+    if (imuFrozenCheck && ++imuSameCount >= IMU_FROZEN_READS) return false;  // 値が止まっている
+  } else {
+    imuSameCount = 0;
+    memcpy(lastV, v, sizeof(v));
+  }
   for (int i = 0; i < 3; i++) {
     acc[i] = v[i] / 4096.0f;       // ±8g
     gyro[i] = v[i + 4] / 65.5f;    // ±500 度/秒  (v[3] は温度)
   }
-  if (IMU_SWAP_XY) {
-    float t = acc[0]; acc[0] = acc[1]; acc[1] = t;
-    t = gyro[0]; gyro[0] = gyro[1]; gyro[1] = t;
-  }
-  if (imuFlip) {
-    // 裏返しなら上下 (z) が逆になり、ひっくり返した軸と直角の向きも逆になる
-    int k = imuFlip == 1 ? 1 : 0;
-    acc[k] = -acc[k]; gyro[k] = -gyro[k];
-    acc[2] = -acc[2]; gyro[2] = -gyro[2];
+  float* vs[2] = {acc, gyro};
+  for (int j = 0; j < 2; j++) {
+    float* a = vs[j];
+    float sx = a[0], sy = a[1], sz = a[2];  // IMU 基板に印刷された X / Y / Z の向きの値
+    if (imuFlip == 1) {
+      // 裏返し・基板の X が右 (M1→M2)、Y が後ろ (M2→M3)、Z が下 (この機体の付け方)
+      a[0] = -sy; a[1] = -sx; a[2] = -sz;
+    } else if (imuFlip == 2) {
+      // 裏返し・基板の X が前、Y が右、Z が下
+      a[0] = sx; a[1] = -sy; a[2] = -sz;
+    } else if (IMU_SWAP_XY) {
+      a[0] = sy; a[1] = sx;
+    }
   }
   return true;
 }
@@ -806,11 +859,7 @@ void setupImu() {
   delay(100);
   i2cRestart(imuSda, imuScl, 100000);
   delay(10);
-  imuWrite(0x6B, 0x01);  // スリープ解除、ジャイロのクロックを使う
-  imuWrite(0x19, 0x00);  // サンプリング分周なし
-  imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす)
-  imuWrite(0x1B, 0x08);  // ジャイロ ±500 度/秒
-  imuWrite(0x1C, 0x10);  // 加速度 ±8g
+  imuConfigure();
   delay(50);
 
   // 確実に読める通信の速さを選ぶ (線が長い・はんだが弱いと、速い通信は届かない)
@@ -840,8 +889,25 @@ void setupImu() {
                   (unsigned)(imuClock / 1000));
   }
 
-  // 起動時に一度ジャイロのずれを測る (離陸のたびにも測り直す)
+  // 自動のとき: 上下が逆に読めたら、IMU が裏返しに付いていると判断して FLIP 1 として読む
+  // (機体は表向きに置いて電源を入れる前提)
   float acc[3], gyro[3], sum[3] = {0, 0, 0};
+  bool autoFlipped = false;
+  if (imuFlipAuto) {
+    imuFlip = 0;
+    float zSum = 0;
+    int zn = 0;
+    for (int i = 0; i < 20; i++) {
+      if (imuReadRaw(acc, gyro)) { zSum += acc[2]; zn++; }
+      delay(2);
+    }
+    if (zn > 0 && zSum / zn < -0.5f) {
+      imuFlip = 1;
+      autoFlipped = true;
+    }
+  }
+
+  // 起動時に一度ジャイロのずれを測る (離陸のたびにも測り直す)
   int n = 0;
   for (int i = 0; i < 300; i++) {
     if (imuReadRaw(acc, gyro)) {
@@ -859,15 +925,6 @@ void setupImu() {
   if (g1 < 0.5f || g1 > 1.5f) {
     Serial.printf("[IMU] 値がおかしいです (重力 %.2fg、1g くらいのはず)。配線か IMU を確認してください。離陸できません\n", g1);
     return;
-  }
-  // 自動のとき: 上下が逆に読めたら、IMU が裏返しに付いていると判断して FLIP 1 として読む
-  // (機体は表向きに置いて電源を入れる前提。測り終えた値も同じように向きを直す)
-  bool autoFlipped = false;
-  if (imuFlipAuto && acc[2] < -0.5f) {
-    imuFlip = 1;
-    autoFlipped = true;
-    acc[1] = -acc[1]; acc[2] = -acc[2];
-    sum[1] = -sum[1]; sum[2] = -sum[2];
   }
   for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
   accelAngles(acc, &roll, &pitch);
@@ -920,6 +977,7 @@ void controlStep(float dt) {
   // 1. IMU を読んで傾きを更新する (ジャイロと加速度を混ぜる相補フィルタ)
   float acc[3], gyro[3];
   if (imuOk && imuReadRaw(acc, gyro)) {
+    if (imuFailCount >= 3) Serial.println("[IMU] また読めるようになりました");
     imuFailCount = 0;
     float ar, ap;
     accelAngles(acc, &ar, &ap);
@@ -935,8 +993,19 @@ void controlStep(float dt) {
     const float ALPHA = 0.99f;
     roll = ALPHA * (roll + rollRate * dt) + (1 - ALPHA) * (ar - levelRoll);
     pitch = ALPHA * (pitch + pitchRate * dt) + (1 - ALPHA) * (ap - levelPitch);
-  } else if (imuOk && ++imuFailCount == 3) {
-    i2cRestart(imuSda, imuScl, imuClock);  // 続けて失敗したら I2C を始め直す (通信の乱れから戻す)
+  } else if (imuOk && ++imuFailCount % 50 == 3) {
+    // 続けて失敗したら I2C を始め直し、IMU も起こし直す (通信の乱れや、IMU の電源が一瞬切れたときから戻す)。
+    // 戻らなければ 0.2 秒ごとにくり返す
+    if (imuFailCount == 3) {
+      Serial.println(imuSameCount >= IMU_FROZEN_READS ? "[IMU] 値が止まりました -> 起こし直します"
+                                                      : "[IMU] 読めません -> 通信を始め直します");
+    }
+    i2cRestart(imuSda, imuScl, imuClock);
+    imuConfigure();
+    if (imuFailCount > 25 && state != DISARMED) {
+      Serial.println("[IMU] 読めなくなりました -> モーター停止");
+      setState(DISARMED);
+    }
   } else if (imuOk && imuFailCount > 25) {
     // 0.1 秒読めなければ、そのまま飛び続けるより止めるほうが安全
     if (state != DISARMED) {
@@ -1184,6 +1253,7 @@ void makeBleName() {
   int flip = prefs.getInt("flip", -1);  // IMU の向きも一緒に読んでおく (-1 = 自動)
   imuFlipAuto = flip < 0;
   imuFlip = flip < 0 ? 0 : flip;
+  setHoverPercent(constrain(prefs.getInt("hover", HOVER_PERCENT_DEFAULT), 30, 95));  // ホバリングの強さも
   prefs.end();
   if (id > 0) {
     snprintf(bleName, sizeof(bleName), "%s-%d", BLE_NAME_PREFIX, id);
@@ -1201,6 +1271,7 @@ void setup() {
   if (LED_PIN >= 0) pinMode(LED_PIN, OUTPUT);
   setLed(false);
   makeBleName();
+  Serial.printf("[POWER] ホバリング %d%% (POWER コマンドで変えられます)\n", hoverPercent);
   setupImu();
 #if USE_BLE
   setupBle();
