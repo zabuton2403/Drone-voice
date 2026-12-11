@@ -93,14 +93,25 @@ Arduino IDE の設定:
 | 設定 | 説明 |
 |---|---|
 | `USE_BLE` | `1`: Bluetooth (初期値。WiFi 不要) / `0`: WiFi (UDP) |
-| `BLE_NAME` | Bluetooth の名前 (`DroneVoice` で始めること)。複数台なら `DroneVoice-1`, `-2` … と変える |
-| `SIMULATION` | `true` のうちはモーターを回さず、値をシリアルモニタに表示するだけ (**初期値 true**) |
+| `BLE_NAME_PREFIX` | Bluetooth の名前の頭 (`DroneVoice`)。名前は 1 台ずつ自動で変わる (下の「何台も使うとき」) |
+| `SIMULATION` | `true` にするとモーターを回さず、値をシリアルモニタに表示するだけ (**初期値 false = モーターが回る**) |
 | `MOTOR_PINS` / `MOTOR_CW` | PWM のピンとプロペラの回転方向 |
 | `IMU_ADDR` / `IMU_SWAP_XY` / `IMU_*_SIGN` | IMU のアドレスと向き |
 | `HOVER_THROTTLE` など | ちょうど浮くスロットルを実測して調整 |
 | `RATE_P` / `RATE_I` / `RATE_D` / `ANGLE_P` | 姿勢制御の強さ (揺れる・戻りが遅いときに調整) |
 | `MAX_POWER_PERCENT` | 移動時の最大出力 (安全のため 70% で制限) |
 | `USE_STATION_MODE` / `STA_SSID` / `STA_PASS` | (WiFi のとき) 接続先。`secrets.h.example` を `secrets.h` にコピーして書く |
+
+#### 何台も使うとき (Bluetooth の名前)
+
+全部の ESP32 に**同じプログラム**を書き込んで構いません。名前は 1 台ずつ自動で変わります。
+
+- 書き込んだだけ: `DroneVoice-C214` のように、ESP32 ごとにちがう 4 文字が付く
+- シリアルモニタで `ID 5` と送る: `DroneVoice-5` になる (ESP32 の中に保存され、書き込み直しても消えない)。
+  `ID 0` で 4 文字の名前に戻る
+
+番号を付けたら、機体にも同じ番号のシールを貼っておくと、つなぐときに迷いません。
+起動時のシリアルモニタに `Bluetooth 待機中: 名前=…` と今の名前が出ます。
 
 ### 4. 動作確認 (プロペラを外して)
 
@@ -130,7 +141,7 @@ Arduino IDE の設定:
 **Bluetooth のとき**
 1. PC の Bluetooth をオンにする (ペアリングは不要)
 2. 操作画面の「🔵 Bluetooth で ドローンと つなぐ」を押す
-3. 出てきた一覧から `DroneVoice-1` などを選んで「ペア設定」を押す
+3. 出てきた一覧から自分の機体の名前 (`DroneVoice-5` など) を選んで「ペア設定」を押す
 
 ページを開き直すたびに 2〜3 をやり直します (ブラウザの決まりで、ボタンを押さないとつなげません)。
 

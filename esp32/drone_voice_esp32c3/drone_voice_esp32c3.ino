@@ -24,6 +24,7 @@
  * シリアルモニタ (115200、改行コード「LF」) から打てる確認用コマンド:
  *   IMU          傾きの表示 ON/OFF (IMU の向きの確認)
  *   MOTOR 1 20   モーター 1 を 20% で 2 秒回す (停止中のみ。プロペラは外す)
+ *   ID 5         Bluetooth の名前を DroneVoice-5 にする (保存され、再起動する。ID 0 で元に戻す)
  *   ESTOP        すぐ全モーター停止
  *
  * 必ずプロペラを外して動作確認してから飛行させること。
@@ -36,6 +37,7 @@
 #define USE_BLE 1
 
 #include <Wire.h>
+#include <Preferences.h>
 
 #if USE_BLE
 // Arduino-ESP32 コア 4.x で BLE ライブラリの書き方が変わったので、両方に対応する
@@ -56,9 +58,13 @@
 // ===================== 設定 =====================
 
 // Bluetooth の名前。ブラウザの「つなぐ」画面にこの名前が出る。
-// 教室で何台も使うときは "DroneVoice-1", "DroneVoice-2" … のように番号を変える
-// (「DroneVoice」で始まる名前にすること)。
-const char* BLE_NAME = "DroneVoice-1";
+// 全部の ESP32 に同じプログラムを書き込んでよい。名前は 1 台ずつ自動で変わる:
+//   ・番号を決めていないとき: "DroneVoice-C214" (ESP32 ごとにちがう 4 文字)
+//   ・シリアルモニタで「ID 5」と送ると: "DroneVoice-5" (ESP32 の中に保存され、書き込み直しても消えない)
+// (アプリは「DroneVoice」で始まる名前を探す)
+const char* BLE_NAME_PREFIX = "DroneVoice";
+char bleName[24];
+uint32_t restartAtMs = 0;  // ID を変えたあとの再起動の時刻 (0 = しない)
 
 // WiFi モード: true = 既存の WiFi (スマホのテザリング等) に接続
 //              false = ESP32-C3 自身がアクセスポイントになる
@@ -83,7 +89,7 @@ const bool REDUCE_TX_POWER = true;
 const uint16_t UDP_PORT = 4210;
 
 // true: モーターは回さず、値をシリアルモニタに表示するだけ (机上テスト用)
-const bool SIMULATION = true;
+const bool SIMULATION = false;
 
 // ----- モーター (MOTOR DRIVER v1) -----
 // PWM1〜PWM4 につなぐピン。M1 左前 / M2 右前 / M3 右後 / M4 左後 (基板の FRONT が前)
@@ -196,6 +202,8 @@ uint16_t rc[NUM_CH];
 // IMU / 姿勢
 bool imuOk = false;
 uint8_t imuAddr = IMU_ADDR;
+uint32_t imuClock = 400000;  // IMU との通信の速さ (setupImu で確実に読める速さを選ぶ)
+int imuSda = I2C_SDA_PIN, imuScl = I2C_SCL_PIN;  // IMU が見つかったピン (逆につながっていると入れ替わる)
 int imuFailCount = 0;
 float roll = 0, pitch = 0;                  // 度 (右下がり +、機首下げ +)
 float rollRate = 0, pitchRate = 0, yawRate = 0;  // 度/秒 (上から見て時計回り +)
@@ -329,6 +337,44 @@ const char* handleCommand(const char* cmd, const char* args) {
     motorTestPower = power / 100.0f;
     motorTestUntil = millis() + MOTOR_TEST_MS;
     if (SIMULATION) Serial.println("[MOTOR] SIMULATION=true なので実際には回りません");
+    return NULL;
+  }
+  if (strcmp(cmd, "I2CTEST") == 0) {  // IMU の読み取りが通信の速さでどう変わるか調べる
+    if (state != DISARMED) return "already_flying";
+    // IMU が眠っているとき (電気をほとんど使わない) と起きているときで比べる。
+    // 眠っているときだけ読めるなら、IMU の電源 (VCC・GND) の接触不良が原因
+    const uint32_t clks[2] = {400000, 100000};
+    for (int awake = 0; awake < 2; awake++) {
+      i2cRestart(imuSda, imuScl, 100000);
+      imuWrite(0x6B, awake ? 0x01 : 0x40);
+      delay(50);
+      for (uint32_t clk : clks) {
+        i2cRestart(imuSda, imuScl, clk);
+        delay(10);
+        int ok = 0;
+        float a[3], g[3];
+        for (int i = 0; i < 100; i++) {
+          if (imuReadRaw(a, g)) ok++;
+          delay(2);
+        }
+        Serial.printf("[I2C] IMU %s・%ukHz: 100 回中 %d 回読めた\n", awake ? "起きている" : "眠っている",
+                      (unsigned)(clk / 1000), ok);
+      }
+    }
+    i2cRestart(imuSda, imuScl, imuClock ? imuClock : 400000);
+    return NULL;
+  }
+  if (strcmp(cmd, "ID") == 0) {
+    if (state != DISARMED) return "already_flying";
+    int id = -1;
+    if (sscanf(args ? args : "", "%d", &id) != 1 || id < 0 || id > 999) return "bad_args";
+    Preferences prefs;
+    prefs.begin("drone", false);
+    prefs.putInt("id", id);
+    prefs.end();
+    if (id == 0) Serial.println("[ID] 番号を消しました。再起動します");
+    else Serial.printf("[ID] 番号を %d にしました (名前: %s-%d)。再起動します\n", id, BLE_NAME_PREFIX, id);
+    restartAtMs = millis() + 500;  // OK の返事を送ってから再起動する
     return NULL;
   }
   return "unknown_command";
@@ -547,64 +593,214 @@ void accelAngles(const float acc[3], float* r, float* p) {
 }
 
 // WHO_AM_I を読む。返事がなければ 0xFF
+uint8_t imuWhoErr = 0;  // WHO_AM_I が読めなかったときの理由 (Wire のエラー番号。0 = 書き込みは通ったが読めない)
 uint8_t imuWhoAmI(uint8_t addr) {
+  imuWhoErr = 0;
   Wire.beginTransmission(addr);
   Wire.write(0x75);  // WHO_AM_I
-  if (Wire.endTransmission(false) != 0) return 0xFF;
-  if (Wire.requestFrom((int)addr, 1) != 1) return 0xFF;
-  return Wire.read();
+  uint8_t err = Wire.endTransmission(false);
+  if (err == 0 && Wire.requestFrom((int)addr, 1) == 1) return Wire.read();
+  imuWhoErr = err;
+  return 0xFF;
+}
+
+// I2C のアドレスを全部ためして、返事のあった数を返す
+int scanI2cAddresses(bool print) {
+  int found = 0;
+  for (uint8_t a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      if (print) {
+        uint8_t who = imuWhoAmI(a);
+        Serial.printf("[I2C]   0x%02X に機器があります (WHO_AM_I=0x%02X、err=%u)\n", a, who, imuWhoErr);
+      }
+      found++;
+    }
+  }
+  return found;
+}
+
+// 線 1 本の様子を調べる。ESP32 側を弱く LOW に引いても HIGH なら、
+// IMU モジュールのプルアップ抵抗 (電源の入った IMU) とつながっている
+bool lineHasPullup(int pin) {
+  pinMode(pin, INPUT_PULLDOWN);
+  delay(5);
+  return digitalRead(pin) == HIGH;
 }
 
 // I2C につながっている機器を探して表示する (IMU が見つからないときの原因さがし用)
 void scanI2c() {
   Serial.printf("[I2C] SDA=GPIO%d / SCL=GPIO%d の機器を探します...\n", I2C_SDA_PIN, I2C_SCL_PIN);
-  int found = 0;
-  for (uint8_t a = 1; a < 127; a++) {
-    Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) {
-      Serial.printf("[I2C]   0x%02X に機器があります\n", a);
-      found++;
-    }
-  }
-  if (found == 0) {
-    Serial.println("[I2C]   何も見つかりません。次を確認してください:");
-    Serial.println("        ・IMU の VCC が 3V3、GND が GND につながっているか");
-    Serial.printf("        ・IMU の SDA が GPIO%d、SCL が GPIO%d か (逆になっていないか)\n", I2C_SDA_PIN, I2C_SCL_PIN);
-    Serial.println("        ・はんだ付け / ジャンパー線がしっかり挿さっているか");
+  Wire.setClock(100000);  // 線が長くても届くよう、探すときはゆっくり通信する
+  int found = scanI2cAddresses(true);
+  Wire.setClock(400000);
+  if (found > 0) return;
+  Serial.println("[I2C]   何も見つかりません。線を 1 本ずつ調べます...");
+
+  Wire.end();
+  bool sdaOk = lineHasPullup(I2C_SDA_PIN);
+  bool sclOk = lineHasPullup(I2C_SCL_PIN);
+  Serial.printf("[I2C]   GPIO%d (SDA): %s\n", I2C_SDA_PIN,
+                sdaOk ? "IMU とつながっている" : "IMU とつながっていない (または IMU に電源が来ていない)");
+  Serial.printf("[I2C]   GPIO%d (SCL): %s\n", I2C_SCL_PIN,
+                sclOk ? "IMU とつながっている" : "IMU とつながっていない (または IMU に電源が来ていない)");
+
+  // SDA と SCL を入れ替えて試す
+  Wire.begin(I2C_SCL_PIN, I2C_SDA_PIN);
+  Wire.setClock(100000);
+  Serial.println("[I2C]   SDA と SCL を入れ替えて探します...");
+  int swapped = scanI2cAddresses(true);
+  Serial.printf("[I2C]   入れ替えたとき: %d 個から返事 (WHO_AM_I 0x68=0x%02X、0x69=0x%02X)\n", swapped,
+                imuWhoAmI(0x68), imuWhoAmI(0x69));
+  Wire.end();
+  pinMode(I2C_SDA_PIN, INPUT);
+  pinMode(I2C_SCL_PIN, INPUT);
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  Wire.setClock(400000);
+
+  if (swapped > 0) {
+    Serial.printf("[I2C] → SDA と SCL が逆です。IMU の SDA を GPIO%d、SCL を GPIO%d につなぎ直してください\n",
+                  I2C_SDA_PIN, I2C_SCL_PIN);
+  } else if (!sdaOk && !sclOk) {
+    Serial.println("[I2C] → 2 本とも反応なし。IMU に電源が来ていない可能性が高いです:");
+    Serial.println("        ・IMU の VCC → 3V3、GND → GND (IMU の LED が光るか確認)");
+    Serial.println("        ・IMU のピンがはんだ付けされているか");
+  } else if (!sdaOk || !sclOk) {
+    Serial.println("[I2C] → 反応がない線があります。その線の挿し間違い・接触不良を確認してください");
+  } else {
+    Serial.println("[I2C] → 線はつながっているのに返事がありません。IMU 本体の不良の可能性があります");
   }
 }
 
-void setupImu() {
-  static bool wireStarted = false;
-  if (!wireStarted) {
-    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-    Wire.setClock(400000);
-    wireStarted = true;
+// I2C を最初からやり直す (バスクリアしてから Wire を始め直す)
+void i2cRestart(int sda, int scl, uint32_t clock) {
+  Wire.end();
+  // ESP32 が IMU と通信している途中でリセットされると、IMU が SDA を LOW のまま止まることがある。
+  // SCL を手で 16 回動かしてから STOP を送り、IMU を通信の途中から抜けさせる (I2C のバスクリア)。
+  // (ついでにピンの割り当てもふつうの GPIO に戻り、SDA と SCL を入れ替えても前の割り当てが残らない)
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, OUTPUT_OPEN_DRAIN);
+  digitalWrite(scl, HIGH);
+  for (int i = 0; i < 16; i++) {
+    digitalWrite(scl, LOW);
+    delayMicroseconds(10);
+    digitalWrite(scl, HIGH);
+    delayMicroseconds(10);
   }
+  pinMode(sda, OUTPUT_OPEN_DRAIN);
+  digitalWrite(sda, LOW);
+  delayMicroseconds(10);
+  digitalWrite(sda, HIGH);  // SCL が HIGH のまま SDA を上げる = STOP
+  delayMicroseconds(10);
+  pinMode(sda, INPUT);
+  pinMode(scl, INPUT);
+  Wire.begin(sda, scl, clock);
+}
 
+// 指定のピンで I2C を始めて IMU を探す。見つかれば WHO_AM_I、なければ 0xFF
+uint8_t findImu(int sda, int scl, uint32_t clock) {
+  i2cRestart(sda, scl, clock);
+  delay(10);
   // 設定のアドレス → もう片方 (0x68 / 0x69) の順に試す
-  uint8_t who = 0xFF;
   const uint8_t candidates[2] = {IMU_ADDR, (uint8_t)(IMU_ADDR ^ 1)};
-  for (uint8_t a : candidates) {
-    who = imuWhoAmI(a);
+  // ピンを切り替えた直後は IMU が前の通信の途中で止まっていて返事しないことがあるので、何回か試す
+  for (int tries = 0; tries < 10; tries++) {
+    for (uint8_t a : candidates) {
+      // まず呼びかけだけして返事 (ACK) があるか確かめてから、WHO_AM_I を読む
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() != 0) continue;
+      uint8_t who = imuWhoAmI(a);
+      if (who != 0xFF && who != 0x00) {
+        imuAddr = a;
+        return who;
+      }
+      imuWhoErr = 100 + who;  // 呼びかけには返事があったが WHO_AM_I が変 (100 + 読めた値の下位)
+    }
+    delay(5);
+  }
+  // それでもだめなら、全部のアドレスに順番に呼びかける (この方法でだけ返事をする IMU があるため)
+  for (uint8_t a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() != 0) continue;
+    if (a != candidates[0] && a != candidates[1]) continue;
+    uint8_t who = imuWhoAmI(a);
     if (who != 0xFF && who != 0x00) {
       imuAddr = a;
-      break;
+      return who;
     }
   }
-  if (who == 0xFF || who == 0x00) {
+  return 0xFF;
+}
+
+void setupImu() {
+  // SDA と SCL が逆につながっていても、線が長くて速い通信が届かなくても動くように、
+  // 「向き」と「速さ」を変えながら探す
+  const int pinSets[2][2] = {{I2C_SDA_PIN, I2C_SCL_PIN}, {I2C_SCL_PIN, I2C_SDA_PIN}};
+  const uint32_t clocks[2] = {400000, 100000};
+  uint8_t who = 0xFF;
+  for (uint32_t clk : clocks) {
+    for (int k = 0; k < 2 && who == 0xFF; k++) {
+      who = findImu(pinSets[k][0], pinSets[k][1], clk);
+      if (who == 0xFF) {
+        Serial.printf("[IMU]   SDA=GPIO%d SCL=GPIO%d %ukHz: 返事なし (err=%u)\n", pinSets[k][0], pinSets[k][1],
+                      (unsigned)(clk / 1000), imuWhoErr);
+        continue;
+      }
+      imuSda = pinSets[k][0];
+      imuScl = pinSets[k][1];
+      if (k == 1) {
+        Serial.printf("[IMU] SDA と SCL が逆につながっています。入れ替えて使います (SDA=GPIO%d、SCL=GPIO%d)\n",
+                      imuSda, imuScl);
+      }
+    }
+    if (who != 0xFF) break;
+  }
+  if (who == 0xFF) {
+    findImu(I2C_SDA_PIN, I2C_SCL_PIN, 400000);  // 元のピンに戻す
     Serial.println("[IMU] IMU (MPU6050 など) が見つかりません");
     scanI2c();
     return;
   }
+
+  // IMU をリセットして設定する。リセットの瞬間に通信が乱れて ESP32 側の I2C が
+  // おかしくなることがあるので、リセットのあとに I2C を始め直す。設定はゆっくりした通信で確実に書く
   imuWrite(0x6B, 0x80);  // リセット
   delay(100);
+  i2cRestart(imuSda, imuScl, 100000);
+  delay(10);
   imuWrite(0x6B, 0x01);  // スリープ解除、ジャイロのクロックを使う
   imuWrite(0x19, 0x00);  // サンプリング分周なし
   imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす)
   imuWrite(0x1B, 0x08);  // ジャイロ ±500 度/秒
   imuWrite(0x1C, 0x10);  // 加速度 ±8g
   delay(50);
+
+  // 確実に読める通信の速さを選ぶ (線が長い・はんだが弱いと、速い通信は届かない)
+  const uint32_t speeds[3] = {400000, 100000, 50000};
+  imuClock = 0;
+  for (uint32_t clk : speeds) {
+    i2cRestart(imuSda, imuScl, clk);  // 前の速さで失敗した影響を残さないよう、毎回始め直す
+    delay(10);
+    int ok = 0;
+    float a[3], g[3];
+    for (int i = 0; i < 20; i++) {
+      if (imuReadRaw(a, g)) ok++;  // 実際と同じ 14 バイトの読み取りで試す
+      delay(2);
+    }
+    if (ok == 20) {
+      imuClock = clk;
+      break;
+    }
+    Serial.printf("[IMU]   %ukHz では 20 回中 %d 回しか読めません\n", (unsigned)(clk / 1000), ok);
+  }
+  if (imuClock == 0) {
+    Serial.println("[IMU] 通信が不安定で使えません。IMU の SDA・SCL・VCC・GND のはんだ付けを確認してください");
+    return;
+  }
+  if (imuClock < 400000) {
+    Serial.printf("[IMU] %ukHz でゆっくり通信します (線を短く・はんだを確実にすると速くできます)\n",
+                  (unsigned)(imuClock / 1000));
+  }
 
   // 起動時に一度ジャイロのずれを測る (離陸のたびにも測り直す)
   float acc[3], gyro[3], sum[3] = {0, 0, 0};
@@ -617,7 +813,13 @@ void setupImu() {
     delay(2);
   }
   if (n < 100) {
-    Serial.println("[IMU] 値が読めません (配線を確認)。離陸できません");
+    Serial.printf("[IMU] 値が読めません (300 回中 %d 回だけ読めた。配線を確認)。離陸できません\n", n);
+    return;
+  }
+  // 置いてあるだけなら加速度は重力の 1g くらいになるはず。0 や大きすぎる値は読み取りが壊れている
+  float g1 = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+  if (g1 < 0.5f || g1 > 1.5f) {
+    Serial.printf("[IMU] 値がおかしいです (重力 %.2fg、1g くらいのはず)。配線か IMU を確認してください。離陸できません\n", g1);
     return;
   }
   for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
@@ -676,7 +878,9 @@ void controlStep(float dt) {
     const float ALPHA = 0.99f;
     roll = ALPHA * (roll + rollRate * dt) + (1 - ALPHA) * (ar - levelRoll);
     pitch = ALPHA * (pitch + pitchRate * dt) + (1 - ALPHA) * (ap - levelPitch);
-  } else if (imuOk && ++imuFailCount > 25) {
+  } else if (imuOk && ++imuFailCount == 3) {
+    i2cRestart(imuSda, imuScl, imuClock);  // 続けて失敗したら I2C を始め直す (通信の乱れから戻す)
+  } else if (imuOk && imuFailCount > 25) {
     // 0.1 秒読めなければ、そのまま飛び続けるより止めるほうが安全
     if (state != DISARMED) {
       Serial.println("[IMU] 読めなくなりました -> モーター停止");
@@ -771,7 +975,7 @@ void bleStartAdvertising() { BLE.startAdvertising(); }
 
 void setupBle() {
   bleRxQueue = xQueueCreate(16, BLE_LINE_MAX);
-  BLE.begin(BLE_NAME);
+  BLE.begin(bleName);
   BLE.setMTU(185);  // STATE などの長いメッセージを 1 回で送れるように
 
   bleServer = BLE.createServer();
@@ -796,7 +1000,7 @@ void setupBle() {
   adv.addServiceUUID(BLEUUID(NUS_SERVICE_UUID));
   adv.setScanResponse(true);  // 名前はスキャン応答に入れる (広告パケットに入りきらないため)
   BLE.startAdvertising();
-  Serial.printf("Bluetooth 待機中: 名前=%s\n", BLE_NAME);
+  Serial.printf("Bluetooth 待機中: 名前=%s\n", bleName);
 }
 
 #else  // コア 2.x / 3.x
@@ -818,7 +1022,7 @@ class RxCallbacks : public BLECharacteristicCallbacks {
 
 void setupBle() {
   bleRxQueue = xQueueCreate(16, BLE_LINE_MAX);
-  BLEDevice::init(BLE_NAME);
+  BLEDevice::init(bleName);
   BLEDevice::setMTU(185);  // STATE などの長いメッセージを 1 回で送れるように
 
   BLEServer* server = BLEDevice::createServer();
@@ -837,7 +1041,7 @@ void setupBle() {
   adv->addServiceUUID(NUS_SERVICE_UUID);
   adv->setScanResponse(true);  // 名前はスキャン応答に入れる (広告パケットに入りきらないため)
   BLEDevice::startAdvertising();
-  Serial.printf("Bluetooth 待機中: 名前=%s\n", BLE_NAME);
+  Serial.printf("Bluetooth 待機中: 名前=%s\n", bleName);
 }
 
 #endif  // NEW_BLE_API
@@ -914,12 +1118,29 @@ void setupWifi() {
 
 #endif
 
+// Bluetooth の名前を決める。保存した番号があれば "DroneVoice-5"、
+// なければ ESP32 ごとにちがう MAC アドレスの最後の 4 文字で "DroneVoice-C214"
+void makeBleName() {
+  Preferences prefs;
+  prefs.begin("drone", true);
+  int id = prefs.getInt("id", 0);
+  prefs.end();
+  if (id > 0) {
+    snprintf(bleName, sizeof(bleName), "%s-%d", BLE_NAME_PREFIX, id);
+  } else {
+    uint64_t mac = ESP.getEfuseMac();  // MAC の 1 バイト目が一番下に入っている
+    snprintf(bleName, sizeof(bleName), "%s-%02X%02X", BLE_NAME_PREFIX,
+             (unsigned)((mac >> 32) & 0xFF), (unsigned)((mac >> 40) & 0xFF));
+  }
+}
+
 void setup() {
   setupMotors();  // 最初にモーターを止めた状態にする
   Serial.begin(115200);
   delay(1000);  // USB CDC の接続待ち (起動直後のログを取りこぼさないように)
   if (LED_PIN >= 0) pinMode(LED_PIN, OUTPUT);
   setLed(false);
+  makeBleName();
   setupImu();
 #if USE_BLE
   setupBle();
@@ -934,6 +1155,11 @@ void setup() {
 void loop() {
   receivePackets();
   receiveSerial();
+
+  if (restartAtMs && (int32_t)(millis() - restartAtMs) >= 0) {
+    stopMotors();
+    ESP.restart();
+  }
 
   uint32_t nowUs = micros();
   if (nowUs - lastControlUs >= CONTROL_INTERVAL_US) {
