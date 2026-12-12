@@ -28,6 +28,8 @@
  *   FLIP AUTO    IMU が裏返し (部品面が下) かどうかを、起動したときの向きで自動で決める (はじめはこれ)
  *   FLIP 1       IMU を裏返し (基板の X が右、Y が後ろ) に固定する (FLIP 0 = 表向きに固定。どれも保存される)
  *   FLIP 2       IMU を裏返し (基板の X が前、Y が右) に固定する (FLIP 1 で roll と pitch が合わないとき)
+ *   RAW          IMU の設定と生の値を表示する (値がおかしいときの調査用)
+ *   PINS 7 6 5 4 M1〜M4 に使うピンの並びを変える (PWM の線を違う順につないだ機体用。PINS 0 で元に戻す)
  *   POWER 70     ホバリングの強さを 70% にする (30〜95。保存される。上昇は +15%、下降は -12%)
  *   ESTOP        すぐ全モーター停止
  *
@@ -98,6 +100,9 @@ const bool SIMULATION = false;
 // ----- モーター (MOTOR DRIVER v1) -----
 // PWM1〜PWM4 につなぐピン。M1 左前 / M2 右前 / M3 右後 / M4 左後 (基板の FRONT が前)
 const int MOTOR_PINS[4] = {4, 5, 6, 7};
+// 実際に使うピン。PWM の線を違う順番でつないだ機体は、シリアルモニタの PINS 7 6 5 4 のように
+// M1〜M4 の順にピンを打つと、機体ごとに保存される (PINS 0 で上の並びに戻す)
+int motorPins[4] = {4, 5, 6, 7};
 const uint32_t PWM_FREQ = 20000;  // 20kHz (耳に聞こえにくい)
 const uint8_t PWM_BITS = 10;      // 0〜1023
 // 上から見たプロペラの回転方向 (true = 時計回り)。斜め向かいどうしが同じ向きになる
@@ -134,7 +139,9 @@ const float YAW_I = 0.01;
 const float I_LIMIT = 0.15;         // I の上限 (出力の 15%)
 const float I_MIN_THROTTLE = 0.3;   // これ以下のスロットル (接地中) では I をためない
 const float CRASH_ANGLE_DEG = 60;   // これ以上傾いたら墜落とみなしてモーター停止
-const float LEVEL_MAX_DEG = 15;     // 離陸前にこれ以上傾いていたら離陸しない
+// 離陸前に置いてある向きを「水平」として固定する。IMU が斜めに付いていてもよいが、
+// これ以上傾いている (ひっくり返っている・横倒し) なら離陸しない
+const float LEVEL_MAX_DEG = 45;
 const uint32_t CONTROL_INTERVAL_US = 4000;  // 250Hz
 
 // 状態表示 LED。GPIO8 は SDA に使うので、C3 Super Mini の内蔵 LED は使えない。使わない場合は -1
@@ -223,8 +230,9 @@ int imuSameCount = 0;
 float roll = 0, pitch = 0;                  // 度 (右下がり +、機首下げ +)
 float rollRate = 0, pitchRate = 0, yawRate = 0;  // 度/秒 (上から見て時計回り +)
 float gyroBias[3] = {0, 0, 0};
-float levelRoll = 0, levelPitch = 0;        // 離陸前に置いてあった傾き (これを水平とみなす)
-float calibSum[5];
+// 機体の向きの値を「離陸前に置いてあった向き = 水平」の向きに直す回転 (起動時と離陸のたびに測る)
+float levelR[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+float calibSum[6];  // 離陸前に測る ジャイロ x,y,z と 加速度 x,y,z の合計
 int calibCount = 0;
 bool imuPrint = false;
 
@@ -387,6 +395,49 @@ const char* handleCommand(const char* cmd, const char* args) {
       }
     }
     i2cRestart(imuSda, imuScl, imuClock ? imuClock : 400000);
+    return NULL;
+  }
+  if (strcmp(cmd, "RAW") == 0) {  // IMU の設定と生の値を表示する (値がおかしいときの調査用)
+    if (state != DISARMED) return "already_flying";
+    Serial.printf("[RAW] PWR_MGMT_1(6B)=0x%02X CONFIG(1A)=0x%02X GYRO(1B)=0x%02X ACCEL(1C)=0x%02X WHO_AM_I(75)=0x%02X\n",
+                  imuReadReg(0x6B), imuReadReg(0x1A), imuReadReg(0x1B), imuReadReg(0x1C), imuReadReg(0x75));
+    for (int s = 0; s < 3; s++) {
+      Wire.beginTransmission(imuAddr);
+      Wire.write(0x3B);
+      Wire.endTransmission(false);
+      if (Wire.requestFrom((int)imuAddr, 14) != 14) { Serial.println("[RAW] 読めません"); continue; }
+      int16_t v[7];
+      for (int i = 0; i < 7; i++) { int hi = Wire.read(); int lo = Wire.read(); v[i] = (int16_t)((hi << 8) | lo); }
+      Serial.printf("[RAW] 加速度 x=%6d y=%6d z=%6d (±8g なら 4096 で 1g)  温度=%6d  ジャイロ x=%6d y=%6d z=%6d\n",
+                    v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+      delay(20);
+    }
+    return NULL;
+  }
+  if (strcmp(cmd, "PINS") == 0) {  // M1〜M4 に使うピンの並び (保存して再起動する)
+    if (state != DISARMED) return "already_flying";
+    int p[4] = {0, 0, 0, 0};
+    int n = sscanf(args ? args : "", "%d %d %d %d", &p[0], &p[1], &p[2], &p[3]);
+    int code = 0;
+    if (n == 1 && p[0] == 0) {
+      code = 0;  // 元の並びに戻す
+    } else if (n == 4) {
+      for (int i = 0; i < 4; i++) {
+        bool found = false;
+        for (int j = 0; j < 4; j++) found |= (p[i] == MOTOR_PINS[j]);
+        for (int j = 0; j < i; j++) if (p[i] == p[j]) return "bad_args";
+        if (!found) return "bad_args";  // PWM 用のピン (4〜7) を 1 回ずつ使う
+        code = code * 10 + p[i];
+      }
+    } else {
+      return "bad_args";
+    }
+    Preferences prefs;
+    prefs.begin("drone", false);
+    prefs.putInt("pins", code);
+    prefs.end();
+    Serial.println("[MOTOR] ピンの並びを保存しました。再起動します");
+    restartAtMs = millis() + 500;
     return NULL;
   }
   if (strcmp(cmd, "POWER") == 0) {  // ホバリングの強さ (%)。すぐ効き、保存される
@@ -592,13 +643,32 @@ void updateRc() {
 
 // --- モーター ---------------------------------------------------------------
 
+// 保存したピンの並び (例: 7654 = M1〜M4 が GPIO7, 6, 5, 4)。0 や変な値なら MOTOR_PINS のまま
+void loadMotorPins() {
+  Preferences prefs;
+  prefs.begin("drone", true);
+  int code = prefs.getInt("pins", 0);
+  prefs.end();
+  int p[4];
+  for (int i = 3; i >= 0; i--) { p[i] = code % 10; code /= 10; }
+  bool ok = true;
+  for (int i = 0; i < 4 && ok; i++) {
+    bool found = false;
+    for (int j = 0; j < 4; j++) found |= (p[i] == MOTOR_PINS[j]);
+    for (int j = 0; j < i; j++) ok &= (p[i] != p[j]);
+    ok &= found;
+  }
+  for (int i = 0; i < 4; i++) motorPins[i] = ok ? p[i] : MOTOR_PINS[i];
+}
+
 void setupMotors() {
+  loadMotorPins();
   for (int i = 0; i < 4; i++) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    ledcAttach(MOTOR_PINS[i], PWM_FREQ, PWM_BITS);
+    ledcAttach(motorPins[i], PWM_FREQ, PWM_BITS);
 #else
     ledcSetup(i, PWM_FREQ, PWM_BITS);
-    ledcAttachPin(MOTOR_PINS[i], i);
+    ledcAttachPin(motorPins[i], i);
 #endif
   }
   writeMotors();
@@ -610,7 +680,7 @@ void writeMotors() {
   for (int i = 0; i < 4; i++) {
     float m = SIMULATION ? 0.0f : constrain(motorOut[i], 0.0f, 1.0f);
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    ledcWrite(MOTOR_PINS[i], (uint32_t)(m * maxDuty));
+    ledcWrite(motorPins[i], (uint32_t)(m * maxDuty));
 #else
     ledcWrite(i, (uint32_t)(m * maxDuty));
 #endif
@@ -685,6 +755,15 @@ void accelAngles(const float acc[3], float* r, float* p) {
 
 // WHO_AM_I を読む。返事がなければ 0xFF
 uint8_t imuWhoErr = 0;  // WHO_AM_I が読めなかったときの理由 (Wire のエラー番号。0 = 書き込みは通ったが読めない)
+// IMU のレジスタを 1 つ読む。読めなければ 0xFF
+uint8_t imuReadReg(uint8_t reg) {
+  Wire.beginTransmission(imuAddr);
+  Wire.write(reg);
+  Wire.endTransmission(false);
+  if (Wire.requestFrom((int)imuAddr, 1) == 1) return Wire.read();
+  return 0xFF;
+}
+
 uint8_t imuWhoAmI(uint8_t addr) {
   imuWhoErr = 0;
   Wire.beginTransmission(addr);
@@ -895,23 +974,25 @@ void setupImu() {
   bool autoFlipped = false;
   if (imuFlipAuto) {
     imuFlip = 0;
-    float zSum = 0;
-    int zn = 0;
+    float s[3] = {0, 0, 0};
     for (int i = 0; i < 20; i++) {
-      if (imuReadRaw(acc, gyro)) { zSum += acc[2]; zn++; }
+      if (imuReadRaw(acc, gyro)) for (int k = 0; k < 3; k++) s[k] += acc[k];
       delay(2);
     }
-    if (zn > 0 && zSum / zn < -0.5f) {
+    // 大きさではなく向きで決める (加速度の感度がずれた IMU でも見分けられるように)
+    float len = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+    if (len > 0.001f && s[2] / len < -0.5f) {
       imuFlip = 1;
       autoFlipped = true;
     }
   }
 
-  // 起動時に一度ジャイロのずれを測る (離陸のたびにも測り直す)
+  // 起動時に一度ジャイロのずれと置いてある向きを測る (離陸のたびにも測り直す)
   int n = 0;
+  float accSum[3] = {0, 0, 0};
   for (int i = 0; i < 300; i++) {
     if (imuReadRaw(acc, gyro)) {
-      for (int k = 0; k < 3; k++) sum[k] += gyro[k];
+      for (int k = 0; k < 3; k++) { sum[k] += gyro[k]; accSum[k] += acc[k]; }
       n++;
     }
     delay(2);
@@ -920,15 +1001,26 @@ void setupImu() {
     Serial.printf("[IMU] 値が読めません (300 回中 %d 回だけ読めた。配線を確認)。離陸できません\n", n);
     return;
   }
-  // 置いてあるだけなら加速度は重力の 1g くらいになるはず。0 や大きすぎる値は読み取りが壊れている
-  float g1 = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
-  if (g1 < 0.5f || g1 > 1.5f) {
+  for (int k = 0; k < 3; k++) { gyroBias[k] = sum[k] / n; accSum[k] /= n; }
+  // 置いてあるだけなら加速度は重力の 1g くらいになるはず。0 に近い・大きすぎる値は読み取りが壊れている。
+  // 傾きは重力の向きだけで計算するので、感度が少しずれた IMU (互換品のチップなど) は警告だけにして使う
+  float g1 = sqrtf(accSum[0] * accSum[0] + accSum[1] * accSum[1] + accSum[2] * accSum[2]);
+  if (g1 < 0.3f || g1 > 2.0f) {
     Serial.printf("[IMU] 値がおかしいです (重力 %.2fg、1g くらいのはず)。配線か IMU を確認してください。離陸できません\n", g1);
     return;
   }
-  for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
-  accelAngles(acc, &roll, &pitch);
+  if (g1 < 0.8f || g1 > 1.2f) {
+    Serial.printf("[IMU] 加速度の感度がずれています (重力 %.2fg、1g のはず)。向きだけ使うので飛べますが、"
+                  "IMU の交換をおすすめします\n", g1);
+  }
+  float bootTilt = tiltDeg(accSum);
+  if (bootTilt <= LEVEL_MAX_DEG) setLevelFrom(accSum);  // 起動したときの向きを、ひとまず水平とみなす
+  float lv[3] = {accSum[0], accSum[1], accSum[2]};
+  applyLevel(lv);
+  accelAngles(lv, &roll, &pitch);
   imuOk = true;
+  Serial.printf("[IMU] 起動したときの傾き %.1f 度%s (離陸のたびに、置いてある向きを水平として測り直します)\n",
+                bootTilt, bootTilt <= LEVEL_MAX_DEG ? " を水平とみなします" : "");
   Serial.printf("[IMU] OK (アドレス 0x%02X、WHO_AM_I=0x%02X、FLIP %d%s)\n", imuAddr, who, imuFlip,
                 imuFlipAuto ? " 自動" : " 固定");
   if (autoFlipped) {
@@ -939,8 +1031,39 @@ void setupImu() {
   }
 }
 
+// 重力の向き g (置いてあるときの加速度。上向きが +) が、機体の真上 (z) から何度ずれているか
+float tiltDeg(const float g[3]) {
+  float len = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+  if (len < 0.01f) return 180;
+  return acosf(constrain(g[2] / len, -1.0f, 1.0f)) * RAD_TO_DEG;
+}
+
+// g が真上 (0, 0, 1) になる回転を levelR にする (ロドリゲスの式: R = I + K + K^2 / (1 + cos))。
+// これで「今置いてある向き」が水平になり、IMU が斜めに付いていても前後・左右の軸がずれない
+void setLevelFrom(const float g[3]) {
+  float len = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+  float nx = g[0] / len, ny = g[1] / len, c = g[2] / len;
+  if (c < -0.9f) return;  // ほぼ逆さ (この傾きでは離陸しないので作らない)
+  float K[3][3] = {{0, 0, -nx}, {0, 0, -ny}, {nx, ny, 0}};  // v = n × z = (ny, -nx, 0) の外積の行列
+  float f = 1.0f / (1.0f + c);
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      float k2 = 0;
+      for (int m = 0; m < 3; m++) k2 += K[i][m] * K[m][j];
+      levelR[i][j] = (i == j ? 1.0f : 0.0f) + K[i][j] + k2 * f;
+    }
+  }
+}
+
+// 機体の向きの値を、水平とみなした向きの値に直す
+void applyLevel(float a[3]) {
+  float t[3];
+  for (int i = 0; i < 3; i++) t[i] = levelR[i][0] * a[0] + levelR[i][1] * a[1] + levelR[i][2] * a[2];
+  for (int i = 0; i < 3; i++) a[i] = t[i];
+}
+
 void startCalibration() {
-  for (int k = 0; k < 5; k++) calibSum[k] = 0;
+  for (int k = 0; k < 6; k++) calibSum[k] = 0;
   calibCount = 0;
 }
 
@@ -948,16 +1071,20 @@ void startCalibration() {
 const char* finishCalibration() {
   if (!imuOk && SIMULATION) return NULL;  // IMU なしのシミュレーションでは測らない
   if (calibCount < 50) return "imu_read";
-  for (int k = 0; k < 3; k++) gyroBias[k] = calibSum[k] / calibCount;
-  float r = calibSum[3] / calibCount, p = calibSum[4] / calibCount;
-  if (fabsf(r) > LEVEL_MAX_DEG || fabsf(p) > LEVEL_MAX_DEG) {
-    Serial.printf("[ARM] 傾き roll=%.1f pitch=%.1f (%.0f 度まで)\n", r, p, LEVEL_MAX_DEG);
+  float g[3];
+  for (int k = 0; k < 3; k++) {
+    gyroBias[k] = calibSum[k] / calibCount;
+    g[k] = calibSum[k + 3] / calibCount;
+  }
+  float tilt = tiltDeg(g);
+  if (tilt > LEVEL_MAX_DEG) {
+    Serial.printf("[ARM] 傾き %.1f 度 (%.0f 度まで)\n", tilt, LEVEL_MAX_DEG);
     return "tilted";
   }
-  levelRoll = r;
-  levelPitch = p;
+  setLevelFrom(g);  // 飛ばす前に置いてある向きを水平として固定する
   roll = 0;
   pitch = 0;
+  Serial.printf("[ARM] 今の向き (傾き %.1f 度) を水平として固定しました\n", tilt);
   return NULL;
 }
 
@@ -979,20 +1106,25 @@ void controlStep(float dt) {
   if (imuOk && imuReadRaw(acc, gyro)) {
     if (imuFailCount >= 3) Serial.println("[IMU] また読めるようになりました");
     imuFailCount = 0;
-    float ar, ap;
-    accelAngles(acc, &ar, &ap);
     if (state == ARMING) {
-      for (int k = 0; k < 3; k++) calibSum[k] += gyro[k];
-      calibSum[3] += ar;
-      calibSum[4] += ap;
+      for (int k = 0; k < 3; k++) {
+        calibSum[k] += gyro[k];
+        calibSum[k + 3] += acc[k];
+      }
       calibCount++;
     }
-    rollRate = IMU_ROLL_SIGN * (gyro[0] - gyroBias[0]);
-    pitchRate = IMU_PITCH_SIGN * (gyro[1] - gyroBias[1]);
-    yawRate = -IMU_YAW_SIGN * (gyro[2] - gyroBias[2]);
+    // ジャイロのずれを引いてから、両方とも「離陸前の向き = 水平」の向きに直す
+    for (int k = 0; k < 3; k++) gyro[k] -= gyroBias[k];
+    applyLevel(acc);
+    applyLevel(gyro);
+    float ar, ap;
+    accelAngles(acc, &ar, &ap);
+    rollRate = IMU_ROLL_SIGN * gyro[0];
+    pitchRate = IMU_PITCH_SIGN * gyro[1];
+    yawRate = -IMU_YAW_SIGN * gyro[2];
     const float ALPHA = 0.99f;
-    roll = ALPHA * (roll + rollRate * dt) + (1 - ALPHA) * (ar - levelRoll);
-    pitch = ALPHA * (pitch + pitchRate * dt) + (1 - ALPHA) * (ap - levelPitch);
+    roll = ALPHA * (roll + rollRate * dt) + (1 - ALPHA) * ar;
+    pitch = ALPHA * (pitch + pitchRate * dt) + (1 - ALPHA) * ap;
   } else if (imuOk && ++imuFailCount % 50 == 3) {
     // 続けて失敗したら I2C を始め直し、IMU も起こし直す (通信の乱れや、IMU の電源が一瞬切れたときから戻す)。
     // 戻らなければ 0.2 秒ごとにくり返す
@@ -1272,6 +1404,10 @@ void setup() {
   setLed(false);
   makeBleName();
   Serial.printf("[POWER] ホバリング %d%% (POWER コマンドで変えられます)\n", hoverPercent);
+  if (memcmp(motorPins, MOTOR_PINS, sizeof(motorPins)) != 0) {
+    Serial.printf("[MOTOR] M1〜M4 のピン: GPIO%d, %d, %d, %d (PINS で変えた並び)\n",
+                  motorPins[0], motorPins[1], motorPins[2], motorPins[3]);
+  }
   setupImu();
 #if USE_BLE
   setupBle();
