@@ -88,9 +88,9 @@ def normalize(text: str) -> str:
 
 # --- パターン (上から順に判定。誤検出しやすいものほど先に置く) -------------
 
-_ESTOP = re.compile(r"緊急|非常|エマージェンシー|キル|モーター停止")
+_ESTOP = re.compile(r"緊急|非常|きんきゅう|ひじょう|エマージェンシー|キル|モーター停止")
 _LAND = re.compile(r"着陸|着地|ランディング|降りて|降りろ|おりて|おりろ|降下して")
-_HOVER = re.compile(r"止ま|止め|とま|とめ|ストップ|停止|待て|まて|ホバリング|ステイ")
+_HOVER = re.compile(r"止ま|止め|とま|とめ|ストップ|停止|ていし|待て|まて|ホバリング|ステイ")
 _TAKEOFF = re.compile(r"離陸|テイクオフ|飛んで|飛べ|とんで|浮上")
 
 # 回転は左右移動より先に判定する。反時計は時計より先。
@@ -105,7 +105,7 @@ _DIR_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("right", re.compile(r"右|みぎ")),
 ]
 
-_SECONDS = re.compile(r"(\d+(?:\.\d+)?)秒(半)?")
+_SECONDS = re.compile(r"(\d+(?:\.\d+)?)(?:秒|びょう)(半|はん)?")
 _SLOW = re.compile(r"ゆっくり|そっと|弱")
 _FAST = re.compile(r"速く|早く|はやく|全速|強|一気")
 _SHORT = re.compile(r"少し|すこし|ちょっと|ちょい")

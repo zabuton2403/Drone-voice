@@ -37,6 +37,14 @@ class ParseTest(unittest.TestCase):
     def test_emergency_has_priority(self):
         self.check("緊急停止", Command("estop"))
         self.check("非常停止して", Command("estop"))
+        # 音声認識がひらがなで返したとき (画面の例も ひらがな)
+        self.check("きんきゅう ていし", Command("estop"))
+        self.check("ひじょうていし", Command("estop"))
+        self.check("ていし", Command("hover"))
+
+    def test_hiragana_seconds(self):
+        self.check("ゆっくり まえに 3びょう", move("forward", 3000, 20))
+        self.check("みぎに 1びょうはん", move("right", 1500))
 
     def test_directions(self):
         self.check("前に進んで", move("forward"))
