@@ -222,3 +222,146 @@ button:focus-visible { outline: 4px solid var(--accent); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ======================================================================
+   レベル別の画面 (beginner / intermediate / advanced / expert)
+   ====================================================================== */
+
+.levelTag {
+  display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; vertical-align: middle;
+  padding: 4px 12px; border-radius: 999px; font-size: 15px; font-weight: 800; text-decoration: none;
+  color: var(--text); background: var(--btn); border: 2px solid var(--border);
+}
+.levelTag:hover { border-color: var(--accent); }
+.headRight { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+/* --- レベルをえらぶ (index.html) ---------------------------------------- */
+.chooser { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; }
+.chooser > p { margin: 0 0 20px; color: var(--muted); font-size: 18px; text-align: center; }
+.levels { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (min-width: 1100px) { .levels { grid-template-columns: repeat(4, 1fr); } }
+@media (max-width: 560px) { .levels { grid-template-columns: 1fr; } }
+.lvCard {
+  display: flex; flex-direction: column; gap: 8px; padding: 22px 20px; border-radius: 24px;
+  text-decoration: none; color: var(--text); background: var(--panel);
+  border: 3px solid var(--lv); box-shadow: 0 6px 0 var(--lv);
+  transition: transform .08s, box-shadow .08s;
+}
+.lvCard:hover { transform: translateY(-3px); box-shadow: 0 9px 0 var(--lv); }
+.lvCard:active { transform: translateY(4px); box-shadow: 0 2px 0 var(--lv); }
+.lvCard .icon { font-size: 46px; line-height: 1; }
+.lvCard .name { font-size: 28px; font-weight: 800; }
+.lvCard .who { align-self: flex-start; padding: 2px 12px; border-radius: 999px; background: var(--lv); color: #fff; font-size: 15px; font-weight: 800; }
+.lvCard ul { margin: 6px 0 0; padding-left: 1.2em; color: var(--muted); font-size: 15px; line-height: 1.6; }
+.lv1c { --lv: #34a853; } .lv2c { --lv: #2b8be6; } .lv3c { --lv: #8b5cf6; } .lv4c { --lv: #334155; }
+@media (prefers-color-scheme: dark) { .lv4c { --lv: #94a3b8; } }
+.chooser .note { margin-top: 24px; font-size: 15px; text-align: left; }
+
+/* --- 動かす時間と強さ (中級以上) ---------------------------------------- */
+.settings { display: grid; gap: 10px; margin-top: 18px; padding: 14px 16px; border-radius: 16px; background: var(--btn); border: 2px solid var(--border); }
+.settings label { display: grid; grid-template-columns: 5.5em 1fr 4.2em; align-items: center; gap: 10px; font-size: 16px; }
+.settings input[type=range] { width: 100%; accent-color: var(--accent); }
+.settings output { font-weight: 800; text-align: right; font-variant-numeric: tabular-nums; }
+.settings small { color: var(--muted); font-size: 13px; }
+
+/* --- 指令値 (上級以上) -------------------------------------------------- */
+.telemetry { display: grid; gap: 8px; font-size: 15px; }
+.telemetry .tRow { display: grid; grid-template-columns: 6.5em 1fr 3.6em; align-items: center; gap: 10px; }
+.telemetry .bar { position: relative; height: 14px; border-radius: 7px; background: var(--btn); border: 1px solid var(--border); overflow: hidden; }
+.telemetry .bar.center::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: var(--muted); opacity: .5; }
+.telemetry .fill { position: absolute; top: 0; bottom: 0; left: 50%; width: 0; background: var(--accent); transition: left .2s, width .2s; }
+.telemetry [data-key=thr] .fill { background: #e0a100; }
+.telemetry output { font-family: ui-monospace, Consolas, monospace; text-align: right; }
+.telemetry .note { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.chart { width: 100%; height: 160px; margin-top: 10px; border-radius: 10px; background: var(--bg); display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.legend i { display: inline-block; width: 14px; height: 4px; margin-right: 4px; vertical-align: middle; border-radius: 2px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 0; font-size: 14px; }
+.stats div { padding: 8px 10px; border-radius: 10px; background: var(--btn); }
+.stats dt { color: var(--muted); font-size: 12px; }
+.stats dd { margin: 0; font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+.ref { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ref th, .ref td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.ref code, .ref td:first-child { font-family: ui-monospace, Consolas, monospace; }
+
+/* --- AI に そうだん ----------------------------------------------------- */
+.coach { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px; }
+.coachHead { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.coachHead h2 { margin: 0; flex: 1 1 auto; }
+.coachMode { padding: 3px 12px; border-radius: 999px; font-size: 14px; font-weight: 800; background: var(--btn); border: 2px solid var(--border); }
+.coachMode.ai { color: #7c3aed; border-color: #c4b5fd; }
+.coachReset { padding: 6px 14px; font-size: 15px; box-shadow: 0 3px 0 var(--border); border-radius: 12px; }
+.coachSafety { margin: 0; padding: 8px 12px; border-radius: 12px; background: #fff4d6; color: #7a4b00; font-size: 14px; }
+@media (prefers-color-scheme: dark) { .coachSafety { background: #3a3220; color: #fde7a7; } }
+.coachLog {
+  display: flex; flex-direction: column; gap: 10px; min-height: 140px; max-height: 460px; overflow-y: auto;
+  padding: 12px; border-radius: 16px; background: var(--bg);
+}
+.cbubble { max-width: 88%; padding: 10px 14px; border-radius: 18px; line-height: 1.6; font-size: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cbubble.you { align-self: flex-end; background: var(--bubble-you); border-bottom-right-radius: 4px; }
+.cbubble.bot { align-self: flex-start; background: var(--panel); border: 2px solid var(--border); border-bottom-left-radius: 4px; }
+.cbubble.note { font-size: 15px; color: var(--muted); }
+.cbubble.error { border-color: var(--bad); }
+.cbubble.thinking div { color: var(--muted); animation: pulse 1.2s ease-in-out infinite; }
+.cbubble .cname { display: block; font-size: 12px; font-weight: 800; color: var(--muted); }
+.cbubble code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; padding: 1px 4px; border-radius: 4px; background: var(--btn); }
+.cbubble pre { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--btn); font-size: 13px; overflow-x: auto; white-space: pre; }
+.coachChoices { display: flex; flex-wrap: wrap; gap: 8px; }
+.coachChoices:empty { display: none; }
+.coachChoices button { padding: 8px 16px; font-size: 17px; box-shadow: 0 3px 0 var(--border); border-radius: 999px; background: var(--panel); }
+.coachForm { display: flex; gap: 8px; align-items: flex-end; }
+.coachForm[hidden], .coachMic[hidden] { display: none; }
+.coachForm textarea {
+  flex: 1; min-width: 0; resize: vertical; font: inherit; font-size: 17px; padding: 10px 12px; border-radius: 14px;
+  border: 2px solid var(--border); background: var(--bg); color: var(--text);
+}
+.coachForm button { padding: 10px 16px; box-shadow: 0 3px 0 var(--border); }
+.coachSend { background: var(--accent); color: #fff; border-color: #1f6fbf; }
+.coachMic.on { background: var(--bad); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
+
+/* --- 中級: 少しおちついた見た目 ---------------------------------------- */
+.lv2 h1 { font-size: 26px; }
+.lv2 .bubble { font-size: 19px; }
+
+/* --- 上級・超上級: 読みやすい普通のフォント、情報を多めに -------------- */
+.lv3, .lv4 { font-family: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; font-size: 16px; }
+.lv3 h1, .lv4 h1 { font-size: 24px; }
+.lv3 .bubble, .lv4 .bubble { font-size: 17px; }
+.lv3 .state, .lv4 .state { font-size: 20px; }
+.lv3 .cbubble, .lv4 .cbubble { font-size: 16px; }
+.lv3 .grownup, .lv4 .grownup { font-size: 14px; }
+.lv3 .log { height: 260px; }
+.lv3 .sky { height: 170px; }
+
+/* --- 超上級: エンジニア向けコンソール ---------------------------------- */
+.lv4 {
+  --bg: #0d1117; --panel: #161b22; --text: #e6edf3; --muted: #8b949e; --border: #30363d;
+  --accent: #58a6ff; --good: #3fb950; --bad: #f85149; --btn: #21262d;
+  --sky1: #1c2b45; --sky2: #111c2e; --ground: #233524; --bubble-you: #2d2a1e; --bubble-drone: #15263d;
+}
+.lv4 main { max-width: 1400px; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
+.lv4 .card { border-width: 1px; border-radius: 12px; }
+.lv4 header { border-bottom-width: 1px; }
+.lv4 button { border-width: 1px; border-radius: 8px; box-shadow: 0 2px 0 var(--border); }
+.lv4 .big { min-height: 64px; font-size: 17px; flex-direction: row; justify-content: center; gap: 8px; }
+.lv4 .big span { font-size: 22px; }
+.lv4 .takeoff, .lv4 .hover, .lv4 .land { background: var(--btn); }
+.lv4 .pad button { min-height: 56px; font-size: 13px; }
+.lv4 .pad button b { font-size: 18px; }
+.lv4 .estop { min-height: 64px; font-size: 22px; }
+.lv4 .mic { min-height: 60px; font-size: 18px; }
+.lv4 .micIcon { font-size: 26px; }
+.lv4 .sky { height: 120px; }
+.lv4 .drone { width: 140px; }
+.lv4 .log { height: 360px; font-size: 12px; }
+.lv4 .badge { font-size: 14px; padding: 4px 12px; border-width: 1px; }
+.lv4 .coachLog { max-height: 560px; }
+.lv4 .cbubble { font-size: 15px; border-radius: 10px; }
+.lv4 .coachChoices button, .lv4 .coachForm button { border-radius: 8px; box-shadow: none; }
+.wide { grid-column: 1 / -1; }
+.rawForm { display: flex; gap: 8px; margin-top: 12px; }
+.rawForm input {
+  flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font-family: ui-monospace, Consolas, monospace; font-size: 14px;
+}
+.cardTitle { margin: 0 0 12px; font-size: 16px; font-weight: 800; }

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>声でドローン（上級）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="lv3" data-level="3">
+  <header>
+    <h1><span class="logo">🚁</span> 声でドローン <a class="levelTag" href="index.html" title="レベルを変える">🔶 上級 ⇄</a></h1>
+    <span id="link" class="badge bad">🔌 未接続</span>
+  </header>
+
+  <main>
+    <!-- 状態 + 音声 -->
+    <section class="card stage">
+      <div id="sky" class="sky off">
+        <svg class="drone" viewBox="0 0 220 130" aria-hidden="true">
+          <ellipse class="shadow" cx="110" cy="122" rx="60" ry="7"/>
+          <g class="body">
+            <g class="arms">
+              <line x1="110" y1="62" x2="38" y2="34"/><line x1="110" y1="62" x2="182" y2="34"/>
+              <line x1="110" y1="62" x2="52" y2="82"/><line x1="110" y1="62" x2="168" y2="82"/>
+            </g>
+            <ellipse class="prop" cx="38" cy="30" rx="30" ry="6"/>
+            <ellipse class="prop" cx="182" cy="30" rx="30" ry="6"/>
+            <ellipse class="prop" cx="52" cy="78" rx="30" ry="6"/>
+            <ellipse class="prop" cx="168" cy="78" rx="30" ry="6"/>
+            <rect class="hull" x="78" y="44" width="64" height="38" rx="16"/>
+            <circle class="eye" cx="98" cy="62" r="6"/><circle class="eye" cx="122" cy="62" r="6"/>
+            <path class="smile" d="M100 72 q10 7 20 0"/>
+          </g>
+        </svg>
+      </div>
+      <p id="state" class="state">ドローンを探しています…</p>
+
+      <button id="bt" class="bt" hidden><span>🔵</span>Bluetooth でドローンと接続</button>
+
+      <button id="mic" class="mic"><span class="micIcon">🎤</span><span id="micLabel">押して話す</span></button>
+
+      <div class="talk">
+        <div id="heard" class="bubble you">認識した言葉がここに出ます</div>
+        <div id="result" class="bubble drone">送ったコマンドとドローンの応答がここに出ます</div>
+      </div>
+    </section>
+
+    <!-- 操作 -->
+    <section class="card controls">
+      <button id="estop" class="estop">🛑 緊急停止<small>モーターを即停止 (機体は落下)。Space / Esc キーでも止まります</small></button>
+
+      <div class="row">
+        <button class="big takeoff" data-action="takeoff"><span>🛫</span>離陸</button>
+        <button class="big hover" data-action="hover"><span>✋</span>ホバリング</button>
+        <button class="big land" data-action="land"><span>🛬</span>着陸</button>
+      </div>
+
+      <h2>移動</h2>
+      <div class="pads">
+        <div class="pad move">
+          <span></span><button data-move="forward"><b>⬆️</b>前進</button><span></span>
+          <button data-move="left"><b>⬅️</b>左</button><span class="padlabel">🧭</span><button data-move="right"><b>➡️</b>右</button>
+          <span></span><button data-move="back"><b>⬇️</b>後退</button><span></span>
+        </div>
+        <div class="pad turn">
+          <span></span><button data-move="up"><b>🔼</b>上昇</button><span></span>
+          <button data-move="yaw_left"><b>↪️</b>左回転<br>(yaw)</button><span class="padlabel">🔄</span><button data-move="yaw_right"><b>↩️</b>右回転<br>(yaw)</button>
+          <span></span><button data-move="down"><b>🔽</b>下降</button><span></span>
+        </div>
+      </div>
+
+      <div class="settings">
+        <label>時間 <input id="duration" type="range" min="0.5" max="5" step="0.5" value="1"> <output id="durationValue"></output></label>
+        <label>出力 <input id="power" type="range" min="10" max="70" step="5" value="35"> <output id="powerValue"></output></label>
+        <small>ボタン操作の MOVE コマンドに使う値。移動は指定時間で自動的にホバリングに戻ります (最大 5 秒)。ESP32 側でも出力は 70% に制限されます。</small>
+      </div>
+    </section>
+
+    <!-- 指令値 -->
+    <section class="card">
+      <h2 class="cardTitle">📈 ESP32 の指令値 (STATE)</h2>
+      <div id="telemetry" class="telemetry">
+        <div class="tRow" data-key="thr"><span>スロットル</span><div class="bar"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="roll"><span>ロール</span><div class="bar center"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="pitch"><span>ピッチ</span><div class="bar center"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="yaw"><span>ヨー</span><div class="bar center"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="arm"><span>アーム</span><span></span><output>-</output></div>
+        <p class="note">ESP32 が自分の姿勢制御に出している「目標」の値 (ラジコンのスティック相当、1000〜2000、中央 1500)。
+          実際の傾きではありません。目標どおりに機体が動いているかを比べるのが観察のポイントです。</p>
+      </div>
+      <div class="tech" style="margin-top:12px">
+        <span>接続: <b id="linkDetail">-</b></span>
+        <span>状態: <b id="stateRaw">-</b></span>
+        <button id="btOff" type="button" hidden>Bluetooth を切断</button>
+      </div>
+      <p class="info" id="info"></p>
+    </section>
+
+    <!-- ログ -->
+    <section class="card">
+      <h2 class="cardTitle">📝 ログ (送ったコマンド・ドローンの応答)</h2>
+      <form id="textForm" class="textForm">
+        <input id="textInput" placeholder="文字で入力 (例: ゆっくり右に2秒)" autocomplete="off">
+        <button type="submit">送信</button>
+      </form>
+      <pre id="log" class="log"></pre>
+    </section>
+
+    <!-- AI に相談 -->
+    <section id="coach" class="card coach"></section>
+
+    <!-- しくみ -->
+    <details class="card grownup">
+      <summary>📚 しくみのメモ</summary>
+      <div class="gbody">
+        <ul>
+          <li>音声はブラウザで文字にし、日本語の解析でコマンド (例: <code>MOVE forward 1000 35</code>) に変換して ESP32 に送ります。</li>
+          <li>ESP32 は IMU (加速度+ジャイロ) で傾きを測り、PID 制御で 4 つのモーターの強さを変えて水平を保ちます。</li>
+          <li>モーター配置: M1 左前 / M2 右前 / M3 右後 / M4 左後。プロペラは M1・M3 が時計回り、M2・M4 が反時計回り。</li>
+          <li>安全機能: ブラウザから 0.2 秒ごとに合図 (ハートビート)。1.5 秒途切れると自動着陸。60° 以上傾くとモーター停止。</li>
+          <li>シリアルモニタ (115200) の <code>IMU</code> <code>MOTOR 1 20</code> <code>POWER 60</code> などで、機体を直接調べられます。</li>
+        </ul>
+      </div>
+    </details>
+  </main>
+  <script src="command_parser.js"></script>
+  <script src="app.js"></script>
+  <script src="coach.js"></script>
+</body>
+</html>

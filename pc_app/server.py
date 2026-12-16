@@ -21,12 +21,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import ai_coach
 import command_parser
 from command_parser import Command
 from drone_link import DroneLink
 
 STATIC_DIR = Path(__file__).parent / "static"
-CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
+CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 
 # ブラウザからのポーリングがこの秒数途絶えたらハートビートを止める
 # → ESP32 がリンク断を検知して自動着陸する
@@ -82,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
                 "logs": link.logs_since(since),
             })
             return
+        if url.path == "/api/ai/status":
+            self._json(ai_coach.status())
+            return
 
         name = "index.html" if url.path == "/" else url.path.lstrip("/")
         path = (STATIC_DIR / name).resolve()
@@ -96,7 +100,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _ai_chat(self) -> None:
+        # AI コーチへの相談 (時間がかかるので、ドローンの操作とは別のスレッドで処理される)
+        try:
+            body = self._body()
+            result = ai_coach.chat(int(body.get("level", 1)), body.get("messages"))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            self._json({"error": "リクエストが不正です"}, 400)
+            return
+        except ai_coach.CoachError as e:
+            self._json({"error": str(e)}, e.status)
+            return
+        self._json(result)
+
     def do_POST(self):
+        if self.path == "/api/ai/chat":
+            self._ai_chat()
+            return
         try:
             body = self._body()
             if self.path == "/api/voice":

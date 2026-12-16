@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drone Voice Console（超上級）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="lv4" data-level="4">
+  <header>
+    <h1>🛠 Drone Voice Console <a class="levelTag" href="index.html" title="レベルを変える">⚙️ 超上級 ⇄</a></h1>
+    <div class="headRight">
+      <span id="link" class="badge bad">🔌 未接続</span>
+      <button id="bt" class="bt" hidden style="min-height:0;margin:0;font-size:15px;width:auto;padding:6px 14px"><span style="font-size:16px">🔵</span>BLE 接続</button>
+      <button id="btOff" type="button" hidden>BLE 切断</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 状態 / リンク -->
+    <section class="card">
+      <h2 class="cardTitle">Link / State</h2>
+      <dl class="stats" id="linkStats">
+        <div><dt>link</dt><dd id="linkDetail">-</dd></div>
+        <div><dt>state</dt><dd id="stateRaw">-</dd></div>
+        <div><dt>mode</dt><dd id="statMode">-</dd></div>
+        <div><dt>tx seq</dt><dd id="statSeq">0</dd></div>
+        <div><dt>last rx (BLE)</dt><dd id="statRx">-</dd></div>
+        <div><dt>gatt queue</dt><dd id="statPending">0</dd></div>
+      </dl>
+      <div id="sky" class="sky off" style="margin-top:12px">
+        <svg class="drone" viewBox="0 0 220 130" aria-hidden="true">
+          <ellipse class="shadow" cx="110" cy="122" rx="60" ry="7"/>
+          <g class="body">
+            <g class="arms">
+              <line x1="110" y1="62" x2="38" y2="34"/><line x1="110" y1="62" x2="182" y2="34"/>
+              <line x1="110" y1="62" x2="52" y2="82"/><line x1="110" y1="62" x2="168" y2="82"/>
+            </g>
+            <ellipse class="prop" cx="38" cy="30" rx="30" ry="6"/>
+            <ellipse class="prop" cx="182" cy="30" rx="30" ry="6"/>
+            <ellipse class="prop" cx="52" cy="78" rx="30" ry="6"/>
+            <ellipse class="prop" cx="168" cy="78" rx="30" ry="6"/>
+            <rect class="hull" x="78" y="44" width="64" height="38" rx="16"/>
+            <circle class="eye" cx="98" cy="62" r="6"/><circle class="eye" cx="122" cy="62" r="6"/>
+            <path class="smile" d="M100 72 q10 7 20 0"/>
+          </g>
+        </svg>
+      </div>
+      <p id="state" class="state">-</p>
+      <p class="info" id="info"></p>
+    </section>
+
+    <!-- 指令値 + グラフ -->
+    <section class="card">
+      <h2 class="cardTitle">RC command (STATE, 1000–2000)</h2>
+      <div id="telemetry" class="telemetry">
+        <div class="tRow" data-key="thr"><span>thr</span><div class="bar"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="roll"><span>roll</span><div class="bar center"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="pitch"><span>pitch</span><div class="bar center"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="yaw"><span>yaw</span><div class="bar center"><div class="fill"></div></div><output>-</output></div>
+        <div class="tRow" data-key="arm"><span>arm</span><span></span><output>-</output></div>
+      </div>
+      <canvas id="chart" class="chart"></canvas>
+      <div class="legend">
+        <span><i style="background:#e0a100"></i>thr</span><span><i style="background:#2b8be6"></i>roll</span>
+        <span><i style="background:#16a34a"></i>pitch</span><span><i style="background:#c2410c"></i>yaw</span>
+        <span>直近 30 秒 / 0.25 s 周期。姿勢の実測値ではなく、状態機械が制御ループに渡す目標値</span>
+      </div>
+    </section>
+
+    <!-- 操作 -->
+    <section class="card controls">
+      <button id="estop" class="estop">🛑 ESTOP<small>Space / Esc</small></button>
+      <div class="row">
+        <button class="big takeoff" data-action="takeoff"><span>🛫</span>TAKEOFF</button>
+        <button class="big hover" data-action="hover"><span>✋</span>HOVER</button>
+        <button class="big land" data-action="land"><span>🛬</span>LAND</button>
+      </div>
+      <div class="pads" style="margin-top:14px">
+        <div class="pad move">
+          <span></span><button data-move="forward"><b>⬆️</b>forward</button><span></span>
+          <button data-move="left"><b>⬅️</b>left</button><span class="padlabel">🧭</span><button data-move="right"><b>➡️</b>right</button>
+          <span></span><button data-move="back"><b>⬇️</b>back</button><span></span>
+        </div>
+        <div class="pad turn">
+          <span></span><button data-move="up"><b>🔼</b>up</button><span></span>
+          <button data-move="yaw_left"><b>↪️</b>yaw_left</button><span class="padlabel">🔄</span><button data-move="yaw_right"><b>↩️</b>yaw_right</button>
+          <span></span><button data-move="down"><b>🔽</b>down</button><span></span>
+        </div>
+      </div>
+      <div class="settings">
+        <label>duration <input id="duration" type="range" min="0.1" max="5" step="0.1" value="1"> <output id="durationValue"></output></label>
+        <label>power <input id="power" type="range" min="0" max="100" step="5" value="35"> <output id="powerValue"></output></label>
+        <small>MOVE &lt;dir&gt; &lt;ms&gt; &lt;pct&gt;。ms は 100–5000 にクランプ。ESP32 側で MAX_POWER_PERCENT (70%) に制限。</small>
+      </div>
+      <form id="rawForm" class="rawForm">
+        <input id="rawInput" placeholder="MOVE forward 1500 40 / TAKEOFF / LAND / HOVER / ESTOP" autocomplete="off" spellcheck="false">
+        <button type="submit">send</button>
+      </form>
+    </section>
+
+    <!-- 音声 -->
+    <section class="card stage">
+      <h2 class="cardTitle">Voice</h2>
+      <button id="mic" class="mic"><span class="micIcon">🎤</span><span id="micLabel">押して話す</span></button>
+      <div class="talk">
+        <div id="heard" class="bubble you">transcript</div>
+        <div id="result" class="bubble drone">result</div>
+      </div>
+      <form id="textForm" class="textForm" style="margin-top:12px">
+        <input id="textInput" placeholder="日本語テキストを解析器に通す (例: ゆっくり前に2秒)" autocomplete="off">
+        <button type="submit">parse &amp; send</button>
+      </form>
+    </section>
+
+    <!-- ログ -->
+    <section class="card wide">
+      <h2 class="cardTitle">Log (TX / RX / ACK / NAK / state transitions)</h2>
+      <pre id="log" class="log"></pre>
+    </section>
+
+    <!-- AI ペアデバッグ -->
+    <section id="coach" class="card coach"></section>
+
+    <!-- リファレンス -->
+    <details class="card wide grownup">
+      <summary>📖 Reference: protocol / serial commands / NAK</summary>
+      <div class="gbody">
+        <table class="ref">
+          <tr><th>方向</th><th>形式</th><th>説明</th></tr>
+          <tr><td>→ ESP32</td><td><code>&lt;seq&gt; &lt;CMD&gt; [args]</code></td><td>TAKEOFF / LAND / HOVER / ESTOP / MOVE &lt;dir&gt; &lt;ms&gt; &lt;pct&gt;</td></tr>
+          <tr><td>→ ESP32</td><td><code>0 HB</code></td><td>ハートビート 200 ms 周期。1.5 s 途絶で自動着陸</td></tr>
+          <tr><td>← ESP32</td><td><code>ACK &lt;seq&gt; &lt;CMD&gt;</code> / <code>NAK &lt;seq&gt; &lt;CMD&gt; &lt;reason&gt;</code></td><td>reason: already_flying, not_flying, not_hovering, bad_args, bad_direction, unknown_command, no_imu, tilted, imu_read</td></tr>
+          <tr><td>← ESP32</td><td><code>STATE &lt;s&gt; thr= roll= pitch= yaw= arm=</code></td><td>250 ms 周期。s: DISARMED ARMING TAKING_OFF HOVERING MOVING LANDING</td></tr>
+          <tr><td>BLE</td><td>NUS <code>6e400001-…</code></td><td>RX write <code>…0002</code> / TX notify <code>…0003</code>、MTU 185</td></tr>
+        </table>
+        <table class="ref" style="margin-top:12px">
+          <tr><th>シリアル</th><th>説明</th></tr>
+          <tr><td>IMU</td><td>roll / pitch / yaw 速度の表示 ON/OFF (右を下げて roll+、FRONT を下げて pitch+、CW で yaw+)</td></tr>
+          <tr><td>MOTOR n p</td><td>モーター n (0 = 全部) を p% で 2 s (停止中のみ、最大 30%、プロペラは外す)</td></tr>
+          <tr><td>RAW [reg val]</td><td>IMU のレジスタと生の加速度・ジャイロ値</td></tr>
+          <tr><td>PINS a b c d</td><td>M1〜M4 のピン割り当て (保存・再起動)</td></tr>
+          <tr><td>POWER p</td><td>ホバリング出力 30〜95% (上昇 +15、下降 -12、保存)</td></tr>
+          <tr><td>FLIP AUTO|0|1|2</td><td>IMU の取り付け向き</td></tr>
+          <tr><td>ID n / ESTOP</td><td>BLE 名 DroneVoice-n / 即停止</td></tr>
+        </table>
+      </div>
+    </details>
+  </main>
+  <script src="command_parser.js"></script>
+  <script src="app.js"></script>
+  <script src="coach.js"></script>
+</body>
+</html>
