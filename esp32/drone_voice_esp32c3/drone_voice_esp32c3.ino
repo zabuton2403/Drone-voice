@@ -23,12 +23,12 @@
  *
  * シリアルモニタ (115200、改行コード「LF」) から打てる確認用コマンド:
  *   IMU          傾きの表示 ON/OFF (IMU の向きの確認)
- *   MOTOR 1 20   モーター 1 を 20% で 2 秒回す (停止中のみ。プロペラは外す)
+ *   MOTOR 1 20   モーター 1 を 20% で 2 秒回す (停止中のみ。プロペラは外す。MOTOR 0 20 で 4 つ同時)
  *   ID 5         Bluetooth の名前を DroneVoice-5 にする (保存され、再起動する。ID 0 で元に戻す)
  *   FLIP AUTO    IMU が裏返し (部品面が下) かどうかを、起動したときの向きで自動で決める (はじめはこれ)
  *   FLIP 1       IMU を裏返し (基板の X が右、Y が後ろ) に固定する (FLIP 0 = 表向きに固定。どれも保存される)
  *   FLIP 2       IMU を裏返し (基板の X が前、Y が右) に固定する (FLIP 1 で roll と pitch が合わないとき)
- *   RAW          IMU の設定と生の値を表示する (値がおかしいときの調査用)
+ *   RAW          IMU の設定と生の値を表示する (値がおかしいときの調査用。RAW 6B 00 でレジスタに書いてから表示)
  *   PINS 7 6 5 4 M1〜M4 に使うピンの並びを変える (PWM の線を違う順につないだ機体用。PINS 0 で元に戻す)
  *   POWER 70     ホバリングの強さを 70% にする (30〜95。保存される。上昇は +15%、下降は -12%)
  *   ESTOP        すぐ全モーター停止
@@ -363,8 +363,8 @@ const char* handleCommand(const char* cmd, const char* args) {
     if (state != DISARMED) return "already_flying";
     int n = 0, power = 0;
     if (sscanf(args, "%d %d", &n, &power) != 2) return "bad_args";
-    if (n < 1 || n > 4 || power < 0 || power > MOTOR_TEST_MAX_PERCENT) return "bad_args";
-    motorTestIndex = n - 1;
+    if (n < 0 || n > 4 || power < 0 || power > MOTOR_TEST_MAX_PERCENT) return "bad_args";
+    motorTestIndex = n - 1;  // MOTOR 0 なら -1 = 4 つ全部
     motorTestPower = power / 100.0f;
     motorTestUntil = millis() + MOTOR_TEST_MS;
     if (SIMULATION) Serial.println("[MOTOR] SIMULATION=true なので実際には回りません");
@@ -399,8 +399,19 @@ const char* handleCommand(const char* cmd, const char* args) {
   }
   if (strcmp(cmd, "RAW") == 0) {  // IMU の設定と生の値を表示する (値がおかしいときの調査用)
     if (state != DISARMED) return "already_flying";
-    Serial.printf("[RAW] PWR_MGMT_1(6B)=0x%02X CONFIG(1A)=0x%02X GYRO(1B)=0x%02X ACCEL(1C)=0x%02X WHO_AM_I(75)=0x%02X\n",
-                  imuReadReg(0x6B), imuReadReg(0x1A), imuReadReg(0x1B), imuReadReg(0x1C), imuReadReg(0x75));
+    unsigned reg = 0, val = 0;
+    if (args && sscanf(args, "%x %x", &reg, &val) == 2 && reg < 0x80 && val < 0x100) {
+      imuWrite(reg, val);  // RAW 6B 00 のように、レジスタに書いてから表示する (調査用)
+      delay(100);
+      Serial.printf("[RAW] 0x%02X に 0x%02X を書きました\n", reg, val);
+    }
+    Serial.printf("[RAW] PWR_MGMT_1(6B)=0x%02X PWR_MGMT_2(6C)=0x%02X CONFIG(1A)=0x%02X GYRO(1B)=0x%02X ACCEL(1C)=0x%02X "
+                  "INT_STATUS(3A)=0x%02X WHO_AM_I(75)=0x%02X\n",
+                  imuReadReg(0x6B), imuReadReg(0x6C), imuReadReg(0x1A), imuReadReg(0x1B), imuReadReg(0x1C),
+                  imuReadReg(0x3A), imuReadReg(0x75));
+    Serial.printf("[RAW] 1 バイトずつ: 加速度 x=%02X%02X y=%02X%02X z=%02X%02X 温度=%02X%02X\n",
+                  imuReadReg(0x3B), imuReadReg(0x3C), imuReadReg(0x3D), imuReadReg(0x3E), imuReadReg(0x3F),
+                  imuReadReg(0x40), imuReadReg(0x41), imuReadReg(0x42));
     for (int s = 0; s < 3; s++) {
       Wire.beginTransmission(imuAddr);
       Wire.write(0x3B);
@@ -699,6 +710,7 @@ void imuWrite(uint8_t reg, uint8_t val) {
 // IMU を起こして設定する (起動時と、IMU が止まったときの起こし直しに使う)
 void imuConfigure() {
   imuWrite(0x6B, 0x01);  // スリープ解除、ジャイロのクロックを使う
+  imuWrite(0x6C, 0x00);  // 加速度・ジャイロの全部の軸を動かす (止まっていると値が 0 になる)
   imuWrite(0x19, 0x00);  // サンプリング分周なし
   imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす)
   imuWrite(0x1B, 0x08);  // ジャイロ ±500 度/秒
@@ -1152,7 +1164,9 @@ void controlStep(float dt) {
   if (!armed || thr < 0.05f) {
     stopMotors();
     if (state == DISARMED && motorTestUntil && (int32_t)(millis() - motorTestUntil) < 0) {
-      motorOut[motorTestIndex] = motorTestPower;
+      for (int i = 0; i < 4; i++) {
+        if (motorTestIndex < 0 || motorTestIndex == i) motorOut[i] = motorTestPower;
+      }
     } else {
       motorTestUntil = 0;
     }
