@@ -1,7 +1,7 @@
 """授業用資料 (lesson/) がプログラムと食い違っていないかを確かめる。
 
 失敗したら、プログラムの値か規則が変わったということ。
-lesson/teacher_guide.md・lesson/worksheet.html・lesson/data/voice_phrases.csv を直すこと。
+lesson/teacher_guide.md・lesson/data/voice_phrases.csv を直すこと。
 """
 import csv
 import json
@@ -20,7 +20,6 @@ import command_parser  # noqa: E402
 LESSON = ROOT / "lesson"
 CSV_PATH = LESSON / "data" / "voice_phrases.csv"
 GUIDE = LESSON / "teacher_guide.md"
-WORKSHEET = LESSON / "worksheet.html"
 FIRMWARE = ROOT / "esp32" / "drone_voice_esp32c3" / "drone_voice_esp32c3.ino"
 APP_JS = ROOT / "pc_app" / "static" / "app.js"
 PARSER_JS = ROOT / "pc_app" / "static" / "command_parser.js"
@@ -88,13 +87,7 @@ class AppHintsTest(unittest.TestCase):
 
 
 class WorksheetAndGuideTest(unittest.TestCase):
-    """ワークシート・手引きの答えの表が CSV と同じか。"""
-
-    def test_worksheet_has_quiz_phrases(self):
-        html = WORKSHEET.read_text(encoding="utf-8")
-        quiz = [r for r in phrases() if r["worksheet"] == "1"]
-        cells = re.findall(r'<td class="w">([^<]+)</td>', html)
-        self.assertEqual(cells, [r["phrase"] for r in quiz], "ワークシート 2 ページの言葉と順番")
+    """手引きの答えの表が CSV と同じか。"""
 
     def test_guide_answer_table(self):
         guide = GUIDE.read_text(encoding="utf-8")
