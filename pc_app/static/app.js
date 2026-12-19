@@ -623,7 +623,7 @@ function pollStandalone(bleAlive) {
   } else if (navigator.bluetooth) {
     setLink(false, "🔌 つながって いないよ", "🔌 未接続", "Bluetooth 未接続");
     showDrone("NO_LINK", "");
-    setText("state", L("「Bluetooth で つなぐ」を おしてね", "「Bluetooth で接続」を押してください"));
+    setText("state", L("「ドローンと つなぐ」を おしてね", "「Bluetooth で接続」を押してください"));
   } else {
     setLink(false, "🎮 れんしゅう モード", "🎮 練習モード", "この端末/ブラウザは Bluetooth 非対応");
     showDrone("NO_LINK", "");
