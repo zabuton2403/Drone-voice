@@ -111,7 +111,7 @@
 
   // choices: [[ラベル, 押したときの処理], ...]
   function setChoices(choices) {
-    choicesEl.replaceChildren();
+    choicesEl.textContent = "";  // 中を空にする (replaceChildren は Chrome・Edge 86 からなので使わない)
     for (const [label, action] of choices) {
       const b = document.createElement("button");
       b.type = "button";
@@ -483,14 +483,14 @@
 
   function startAi() {
     history = [];
-    logEl.replaceChildren();
+    logEl.textContent = "";
     addBubble("bot", UI.hello);
     setChoices(STARTERS.map((s) => [s, () => askAi(s)]));
   }
 
   function startNavi(note) {
     setMode("navi", note);
-    logEl.replaceChildren();
+    logEl.textContent = "";
     if (note) addBubble("bot", note, "note");
     if (ALWAYS_INPUT) addBubble("bot", "下の欄に、症状やログの一部 (例: 「離陸直後に反転」「NAK TAKEOFF tilted」) を入力しても探せます。", "note");
     showNode("start");

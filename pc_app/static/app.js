@@ -219,15 +219,24 @@ function bleReady() {
   return ble.connected && ble.rx !== null;
 }
 
+// 書き込みの確認あり / なしを選んで送る。
+// writeValueWithResponse / WithoutResponse は Chrome・Edge 85 から。それより古いブラウザには
+// writeValue しかないので、そちらで送る (確認のあり / なしはブラウザが決める。ESP32 はどちらも受け取る)
+function bleWriteRaw(rx, data, withResponse) {
+  if (withResponse || !rx.properties.writeWithoutResponse) {
+    if (rx.writeValueWithResponse) return rx.writeValueWithResponse(data);
+  } else if (rx.writeValueWithoutResponse) {
+    return rx.writeValueWithoutResponse(data);
+  }
+  return rx.writeValue(data);
+}
+
 // GATT の操作は同時に 1 つしかできないので、順番待ちの列に並べる
 function bleWrite(text, withResponse) {
   const data = new TextEncoder().encode(text);
   const rx = ble.rx;
   ble.pending++;
-  const p = ble.queue.then(() =>
-    withResponse || !rx.properties.writeWithoutResponse
-      ? rx.writeValueWithResponse(data)
-      : rx.writeValueWithoutResponse(data));
+  const p = ble.queue.then(() => bleWriteRaw(rx, data, withResponse));
   ble.queue = p.catch(() => {}).finally(() => { ble.pending--; });
   return p;
 }
