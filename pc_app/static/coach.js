@@ -11,6 +11,9 @@
 
   const LEVEL = Number(document.body.dataset.level || 1);
   const KID = LEVEL === 1;
+  // 超上級は、AI が使えない (こまったナビの) ときも入力欄を出し、入力した症状から質問をたどれる
+  const ALWAYS_INPUT = LEVEL >= 4;
+  const NAVI_PLACEHOLDER = "症状・NAK・ログの一部を入力 (例: 離陸直後に反転 / NAK TAKEOFF tilted)";
   const L = (kid, std) => (KID ? kid : std);
 
   // --- レベルごとの ことば ---------------------------------------------------
@@ -71,6 +74,7 @@
   let mode = "navi";       // "ai" | "navi"
   let history = [];        // Claude API の形の会話 (assistant は サーバが返した content をそのまま)
   let busy = false;
+  let currentNode = "start"; // こまったナビで いま聞いている質問
 
   // --- 表示 -----------------------------------------------------------------
 
@@ -122,7 +126,8 @@
     modeEl.textContent = m === "ai" ? `✨ ${UI.ai}` : `🧭 ${UI.navi}`;
     modeEl.title = note;
     modeEl.className = `coachMode ${m}`;
-    form.hidden = m !== "ai";
+    form.hidden = m !== "ai" && !ALWAYS_INPUT;
+    input.placeholder = m === "ai" ? UI.placeholder : NAVI_PLACEHOLDER;
   }
 
   // --- AI モード ------------------------------------------------------------
@@ -183,7 +188,8 @@
     const text = input.value.trim();
     if (!text) return;
     input.value = "";
-    askAi(text);
+    if (mode === "ai") askAi(text);
+    else naviInput(text);
   });
   input.addEventListener("keydown", (e) => {
     // Enter で送信、Shift+Enter で改行 (日本語の変換中は送らない)
@@ -416,6 +422,7 @@
 
   function showNode(id, picked) {
     const node = TREE[id];
+    currentNode = id;
     if (picked) addBubble("you", picked);
     let text = KID ? node.k : node.s;
     if (node.t && LEVEL >= 3) text += `\n💡 ${node.t}`;
@@ -425,6 +432,50 @@
       const label = KID ? k : s;
       return [label, () => showNode(next, label)];
     }));
+  }
+
+  // 入力した言葉から、こまったナビのどの質問に進むかを決める (超上級)。
+  // 上ほど具体的なので、先に判定する。
+  const NAVI_KEYWORDS = [
+    [/直った|なおった|治った|解決/, "fixed"],
+    [/no_imu|imu_read|\[IMU\]|IMU.*(見つから|読め|OK|止ま)|センサ.*(見つから|読め)/i, "t_imu"],
+    [/tilted|傾きすぎ|水平.*(置|お)/i, "t_tilt"],
+    [/ハートビート|heartbeat|HB|(勝手|自動).*(着陸|降り)|途中で.*(降り|着陸)/i, "s_link"],
+    [/60\s*(度|°)|(突然|いきなり).*(止ま|停止|落ち)|モーター.*停止/, "s_drop"],
+    [/発振|振動|揺れ|ゆれ|ガタガタ|ぶるぶる|PID|RATE_|ゲイン/i, "ti_shake"],
+    [/反転|ひっくり|転覆|flip/i, "ti_flip"],
+    [/上がり続け|上昇し続け|止まらず上/, "l_high"],
+    [/1\s*(個|つ)だけ|一部.*(回らない|弱い)|MOTOR\s*[1-4]/i, "t_one"],
+    [/回らない|まわらない|SIMULATION|動かない.*モーター|モーター.*動かない/i, "t_nospin"],
+    [/浮かない|うかない|上がらない|推力|POWER|すぐ落ち/i, "lift"],
+    [/yaw|ヨー|回転し|くるくる|回ってしま|スピン/i, "d_spin"],
+    [/流され|ドリフト|drift|横に/i, "d_drift"],
+    [/傾く|傾い|かたむ|roll|pitch|ロール|ピッチ/i, "tilt"],
+    [/NAK|離陸.*(しない|できない|断|拒否)|TAKEOFF/i, "takeoff"],
+    [/音声|声|マイク|認識|speech|聞き取/i, "voice"],
+    [/iPhone|iPad|iOS|Safari/i, "c_ios"],
+    [/練習モード|れんしゅう/, "c_practice"],
+    [/一覧|出てこない|見つからない|スキャン|requestDevice/i, "c_notlisted"],
+    [/すぐ切れ|切断|応答なし|GATT|disconnect/i, "c_noreply"],
+    [/接続|つなが|BLE|Bluetooth|ペア/i, "connect"],
+  ];
+
+  function naviInput(text) {
+    addBubble("you", text);
+    const t = text.normalize("NFKC");
+    // 1. いまの質問の選択肢に合う言葉なら、その答えとして進む
+    const opts = TREE[currentNode].opts || TRIED;
+    const hit = opts.find(([k, s]) => [k, s].some((label) => {
+      const l = label.normalize("NFKC").replace(/[\s・()（）「」]/g, "");
+      const u = t.replace(/[\s・()（）「」]/g, "");
+      return l && u && (l.includes(u) || u.includes(l));
+    }));
+    if (hit) { showNode(hit[2]); return; }
+    // 2. 症状の言葉から、合う質問に進む
+    const kw = NAVI_KEYWORDS.find(([re]) => re.test(t));
+    if (kw) { showNode(kw[1]); return; }
+    addBubble("bot", "その内容に合う項目が見つかりませんでした。別の言葉 (例: 「浮かない」「発振」「NAK tilted」) で入力するか、下から近いものを選んでください。", "note");
+    showNode("start");
   }
 
   // --- はじめる -------------------------------------------------------------
@@ -440,6 +491,7 @@
     setMode("navi", note);
     logEl.replaceChildren();
     if (note) addBubble("bot", note, "note");
+    if (ALWAYS_INPUT) addBubble("bot", "下の欄に、症状やログの一部 (例: 「離陸直後に反転」「NAK TAKEOFF tilted」) を入力しても探せます。", "note");
     showNode("start");
   }
 
