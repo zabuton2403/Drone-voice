@@ -4,14 +4,20 @@
  * PC アプリから Bluetooth (BLE) または WiFi (UDP) でコマンドを受け取り、
  * ESP32 自身が IMU で機体を水平に保ちながら、4 つのブラシモーターを PWM で直接回す。
  *
- *   PC のブラウザ --(Bluetooth LE)--> ESP32 --(PWM1〜4)--> MOTOR DRIVER v1 --> M1〜M4
- *                                       ^--(I2C)-- IMU (MPU6050 など)
+ *   PC のブラウザ --(Bluetooth LE)--> ESP32 --(PWM1〜4)--> MOTOR DRIVER --> M1〜M4
+ *                                       ^--(I2C)-- IMU (MPU6050 / MPU6500 など)
  *
  * 通信方式は下の USE_BLE で切り替える。どちらもコマンドの文字列は同じ。
  * BLE は Nordic UART Service と同じ UUID を使う
  *   (RX = 書き込み: PC → ESP32、TX = 通知: ESP32 → PC)。
  *
- * 配線 (MOTOR DRIVER v1 の MCU ヘッダ):
+ * 基板の版は下の BOARD_VERSION で切り替える。
+ *
+ * MOTOR DRIVER v2 (BOARD_VERSION 2): ESP32-S3 SuperMini と MPU-6500 が基板に載っているので配線は不要
+ *   PWM1〜PWM4 = GPIO11 / 4 / 1 / 13 (M1 左前 / M2 右前 / M3 右後 / M4 左後)
+ *   SDA / SCL  = GPIO8 / 9、MPU-6500 のアドレスは 0x69 (AD0 が 3V3)
+ *
+ * 配線 (MOTOR DRIVER v1 の MCU ヘッダ、BOARD_VERSION 1):
  *   PWM1〜PWM4 <- GPIO4 / 5 / 6 / 7   (M1 左前 / M2 右前 / M3 右後 / M4 左後)
  *   SDA / SCL  <- GPIO8 / 9           (IMU ヘッダとつながっている)
  *   3V3        <- ESP32 の 3V3 (IMU の電源)
@@ -97,12 +103,21 @@ const uint16_t UDP_PORT = 4210;
 // true: モーターは回さず、値をシリアルモニタに表示するだけ (机上テスト用)
 const bool SIMULATION = false;
 
-// ----- モーター (MOTOR DRIVER v1) -----
+// ===================== 基板の版 =====================
+// 1 = MOTOR DRIVER v1 (ESP32 と IMU モジュールを線でつなぐ)
+// 2 = MOTOR DRIVER v2 (ESP32-S3 SuperMini と MPU-6500 が基板に載っている)
+#define BOARD_VERSION 2
+
+// ----- モーター -----
 // PWM1〜PWM4 につなぐピン。M1 左前 / M2 右前 / M3 右後 / M4 左後 (基板の FRONT が前)
+#if BOARD_VERSION == 2
+const int MOTOR_PINS[4] = {11, 4, 1, 13};  // v2 基板: PWM1=GPIO11、PWM2=GPIO4、PWM3=GPIO1、PWM4=GPIO13
+#else
 const int MOTOR_PINS[4] = {4, 5, 6, 7};
+#endif
 // 実際に使うピン。PWM の線を違う順番でつないだ機体は、シリアルモニタの PINS 7 6 5 4 のように
 // M1〜M4 の順にピンを打つと、機体ごとに保存される (PINS 0 で上の並びに戻す)
-int motorPins[4] = {4, 5, 6, 7};
+int motorPins[4] = {MOTOR_PINS[0], MOTOR_PINS[1], MOTOR_PINS[2], MOTOR_PINS[3]};
 const uint32_t PWM_FREQ = 20000;  // 20kHz (耳に聞こえにくい)
 const uint8_t PWM_BITS = 10;      // 0〜1023
 // 上から見たプロペラの回転方向 (true = 時計回り)。斜め向かいどうしが同じ向きになる
@@ -113,7 +128,12 @@ const uint32_t MOTOR_TEST_MS = 2000;
 // ----- IMU (MPU6050 / MPU6500 / MPU9250 / ICM-20602 などの MPU 系) -----
 const int I2C_SDA_PIN = 8;
 const int I2C_SCL_PIN = 9;
-const uint8_t IMU_ADDR = 0x68;  // AD0 ピンが HIGH のモジュールは 0x69 (見つからなければ自動でもう片方も試す)
+// AD0 ピンが LOW なら 0x68、HIGH なら 0x69 (見つからなければ自動でもう片方も試す)
+#if BOARD_VERSION == 2
+const uint8_t IMU_ADDR = 0x69;  // v2 基板: MPU-6500 の AD0 を 3V3 につないでいる
+#else
+const uint8_t IMU_ADDR = 0x68;
+#endif
 // IMU の向き。シリアルモニタで IMU と打ち、次のようにならなければ変える:
 //   右側を下げる → roll が +、機首 (FRONT) を下げる → pitch が +、上から見て時計回り → yaw が +
 // IMU が裏返し (部品面が下) に付いていても、起動したときに自動で見分ける (機体は表向きに置いて電源を入れる)。
@@ -712,7 +732,8 @@ void imuConfigure() {
   imuWrite(0x6B, 0x01);  // スリープ解除、ジャイロのクロックを使う
   imuWrite(0x6C, 0x00);  // 加速度・ジャイロの全部の軸を動かす (止まっていると値が 0 になる)
   imuWrite(0x19, 0x00);  // サンプリング分周なし
-  imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす)
+  imuWrite(0x1A, 0x03);  // ローパスフィルタ 約 44Hz (モーターの振動を減らす。MPU6050 は加速度にもかかる)
+  imuWrite(0x1D, 0x03);  // MPU6500 系は加速度のフィルタが別なので、こちらも 約 44Hz にする (MPU6050 では使われない)
   imuWrite(0x1B, 0x08);  // ジャイロ ±500 度/秒
   imuWrite(0x1C, 0x10);  // 加速度 ±8g
 }
@@ -1033,7 +1054,8 @@ void setupImu() {
   imuOk = true;
   Serial.printf("[IMU] 起動したときの傾き %.1f 度%s (離陸のたびに、置いてある向きを水平として測り直します)\n",
                 bootTilt, bootTilt <= LEVEL_MAX_DEG ? " を水平とみなします" : "");
-  Serial.printf("[IMU] OK (アドレス 0x%02X、WHO_AM_I=0x%02X、FLIP %d%s)\n", imuAddr, who, imuFlip,
+  const char* chip = who == 0x68 ? " MPU6050" : who == 0x70 ? " MPU6500" : who == 0x71 ? " MPU9250" : "";
+  Serial.printf("[IMU] OK%s (アドレス 0x%02X、WHO_AM_I=0x%02X、FLIP %d%s)\n", chip, imuAddr, who, imuFlip,
                 imuFlipAuto ? " 自動" : " 固定");
   if (autoFlipped) {
     Serial.println("[IMU] IMU が裏返しに付いているので、裏返しとして読みます (自動)");
